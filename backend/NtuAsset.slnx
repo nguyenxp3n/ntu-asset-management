@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/NtuAsset.Api/NtuAsset.Api.csproj" />
+    <Project Path="src/NtuAsset.Application/NtuAsset.Application.csproj" />
+    <Project Path="src/NtuAsset.Domain/NtuAsset.Domain.csproj" />
+    <Project Path="src/NtuAsset.Infrastructure/NtuAsset.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/NtuAsset.IntegrationTests/NtuAsset.IntegrationTests.csproj" />
+  </Folder>
+</Solution>

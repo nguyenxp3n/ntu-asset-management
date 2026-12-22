@@ -1,0 +1,32 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --color-ntu-navy: #0B3D91;
+  --color-ntu-navy-dark: #072A66;
+  --color-ntu-teal: #0D9488;
+}
+
+body {
+  font-family: var(--font-sans);
+}
+
+@layer base {
+  table thead th {
+    white-space: nowrap;
+    vertical-align: middle;
+    letter-spacing: 0.025em;
+  }
+
+  table tbody td {
+    vertical-align: middle;
+  }
+
+  table .font-mono {
+    font-variant-numeric: tabular-nums;
+  }
+
+  nav a svg {
+    flex-shrink: 0;
+  }
+}

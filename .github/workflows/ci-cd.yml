@@ -1,0 +1,71 @@
+name: CI/CD — NTU Asset Management
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend-test:
+    name: Backend (.NET 10 Build & Test)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore dependencies
+        working-directory: backend
+        run: dotnet restore NtuAsset.slnx
+
+      - name: Build (Release)
+        working-directory: backend
+        run: dotnet build NtuAsset.slnx -c Release --no-restore
+
+      - name: Run Integration Tests
+        working-directory: backend
+        run: dotnet test NtuAsset.slnx -c Release --no-build --verbosity minimal
+
+  frontend-build:
+    name: Frontend (React + Vite Type-Check & Build)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Type-check & Production Build
+        working-directory: frontend
+        run: npm run build
+
+  docker-build:
+    name: Docker Compose Config & Image Build
+    runs-on: ubuntu-latest
+    needs: [backend-test, frontend-build]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate docker-compose.yml
+        run: docker compose config -q
+
+      - name: Build Backend & Frontend images
+        run: docker compose build backend frontend
