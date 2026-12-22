@@ -1,6 +1,18 @@
 # Reference repository (AGPL-3.0) - NEVER include in NTU repo/submission
 snipe-it/
 
+# Local docs, reports & non-source files (keep locally, do not push to GitHub)
+docs/
+*.pdf
+*.docx
+*.xlsx
+KE_HOACH_DE_TAI.md
+QUY_CHUAN_NGHIEP_VU_QD686.md
+SNIPE_IT_CORE_ANALYSIS.md
+SESSION_LOG_MEMORY.md
+frontend/README.md
+backend/src/NtuAsset.Api/NtuAsset.Api.http
+
 # Secrets & local env
 .env
 .env.local
@@ -22,7 +34,6 @@ frontend/.vite/
 uploads/
 App_Data/
 backend/**/App_Data/
-SESSION_LOG_MEMORY.md
 *.log
 .DS_Store
 Thumbs.db

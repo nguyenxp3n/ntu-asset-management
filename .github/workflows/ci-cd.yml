@@ -22,6 +22,9 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
+      - name: Install Vietnamese PDF fonts (QuestPDF)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-dejavu-core fontconfig
+
       - name: Restore dependencies
         working-directory: backend
         run: dotnet restore NtuAsset.slnx

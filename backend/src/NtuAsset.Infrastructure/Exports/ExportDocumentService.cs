@@ -10,6 +10,7 @@ namespace NtuAsset.Infrastructure.Exports;
 public class ExportDocumentService : IExportDocumentService
 {
     private static readonly TimeZoneInfo VietnamTimeZone = ResolveVietnamTimeZone();
+    private static readonly string PdfFontFamily = OperatingSystem.IsWindows() ? "Arial" : "DejaVu Sans";
 
     static ExportDocumentService()
     {
@@ -178,7 +179,7 @@ public class ExportDocumentService : IExportDocumentService
             {
                 page.Size(PageSizes.A4.Landscape());
                 page.Margin(24);
-                page.DefaultTextStyle(x => x.FontFamily("Arial").FontSize(9));
+                page.DefaultTextStyle(x => x.FontFamily(PdfFontFamily).FontSize(9));
 
                 page.Header().Column(col =>
                 {
@@ -253,7 +254,7 @@ public class ExportDocumentService : IExportDocumentService
             {
                 page.Size(PageSizes.A4);
                 page.Margin(36);
-                page.DefaultTextStyle(x => x.FontFamily("Arial").FontSize(11));
+                page.DefaultTextStyle(x => x.FontFamily(PdfFontFamily).FontSize(11));
 
                 page.Content().Column(col =>
                 {
@@ -311,7 +312,7 @@ public class ExportDocumentService : IExportDocumentService
             {
                 page.Size(PageSizes.A4.Landscape());
                 page.Margin(24);
-                page.DefaultTextStyle(x => x.FontFamily("Arial").FontSize(9));
+                page.DefaultTextStyle(x => x.FontFamily(PdfFontFamily).FontSize(9));
 
                 page.Header().Column(col =>
                 {
@@ -443,7 +444,7 @@ public class ExportDocumentService : IExportDocumentService
             {
                 page.Size(PageSizes.A4);
                 page.Margin(28);
-                page.DefaultTextStyle(x => x.FontFamily("Arial").FontSize(9.5f));
+                page.DefaultTextStyle(x => x.FontFamily(PdfFontFamily).FontSize(9.5f));
 
                 page.Header().Column(col =>
                 {

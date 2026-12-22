@@ -107,10 +107,8 @@ npm run dev
 ├── .github/workflows/ci-cd.yml   # Pipeline CI/CD GitHub Actions
 ├── backend/                      # ASP.NET Core 10 LTS API + Dockerfile + Integration Tests
 ├── frontend/                     # React + Vite + TypeScript + Nginx + Dockerfile
-├── docs/design/                  # Bộ tài liệu phân tích UML, ERD & đặc tả API
 ├── docker-compose.yml            # Khởi chạy trọn bộ Postgres + Backend + Frontend
-├── QUY_CHUAN_NGHIEP_VU_QD686.md  # Đặc tả 8 vai trò, 10 WF, 22 BR, 4 ALERT từ QĐ 686
-├── KE_HOACH_DE_TAI.md            # Kế hoạch & lộ trình xây dựng hệ thống
+├── .env.example                  # Mẫu biến môi trường (tùy chọn)
 └── README.md                     # Tài liệu hướng dẫn A–Z
 ```
 
