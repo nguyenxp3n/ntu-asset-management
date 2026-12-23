@@ -206,7 +206,7 @@ public class OperationsService(
             IsCrossUnitReport = isCrossUnit,
             Severity = req.Severity,
             Description = req.Description.Trim(),
-            PhotoUrl = req.PhotoUrl?.Trim(),
+            PhotoUrl = ValidateSafePhotoUrl(req.PhotoUrl),
             Status = WorkflowStatus.PENDING_REVIEW
         };
 
@@ -348,7 +348,7 @@ public class OperationsService(
         {
             inc.Severity = req.Severity;
             inc.Description = req.Description.Trim();
-            inc.PhotoUrl = req.PhotoUrl?.Trim();
+            inc.PhotoUrl = ValidateSafePhotoUrl(req.PhotoUrl);
             inc.UpdatedAt = DateTimeOffset.UtcNow;
 
             if (req.Severity is IncidentSeverity.LOST or IncidentSeverity.DESTROYED_DISASTER)
@@ -369,7 +369,7 @@ public class OperationsService(
                          && (x.Severity == IncidentSeverity.LOST || x.Severity == IncidentSeverity.DESTROYED_DISASTER), token);
                 if (!hasOtherSevereOpen)
                 {
-                    inc.Asset.Status = inc.Asset.AssignedUserId.HasValue || inc.Asset.CurrentLocationId.HasValue
+                    inc.Asset.Status = inc.Asset.AssignedUserId.HasValue || inc.Asset.PutInUseDate.HasValue
                         ? AssetStatus.IN_USE
                         : AssetStatus.IN_STOCK;
                     inc.Asset.UpdatedAt = DateTimeOffset.UtcNow;
@@ -405,7 +405,7 @@ public class OperationsService(
                          && (x.Severity == IncidentSeverity.LOST || x.Severity == IncidentSeverity.DESTROYED_DISASTER), token);
                 if (!hasOtherSevereOpen)
                 {
-                    inc.Asset.Status = inc.Asset.AssignedUserId.HasValue || inc.Asset.CurrentLocationId.HasValue
+                    inc.Asset.Status = inc.Asset.AssignedUserId.HasValue || inc.Asset.PutInUseDate.HasValue
                         ? AssetStatus.IN_USE
                         : AssetStatus.IN_STOCK;
                     inc.Asset.UpdatedAt = DateTimeOffset.UtcNow;
@@ -880,6 +880,10 @@ public class OperationsService(
             string.Equals(a.QrCode, qr, StringComparison.OrdinalIgnoreCase) ||
             string.Equals(a.AssetCode, qr, StringComparison.OrdinalIgnoreCase))
             ?? throw new DomainException("ASSET_NOT_FOUND", $"Không tìm thấy tài sản có mã '{qr}'.", 404);
+        if (asset.IsStateSecret)
+            throw new DomainException("ASSET_SECRET_FORBIDDEN", "Không được phép lập phiếu ra cổng cho tài sản thuộc diện bí mật nhà nước qua quét QR thường.", 403);
+        if (asset.Status is AssetStatus.LIQUIDATED or AssetStatus.DESTROYED or AssetStatus.WRITTEN_OFF)
+            throw new DomainException("GATE_ASSET_CLOSED", $"Tài sản '{asset.AssetCode}' đã thanh lý/tiêu hủy/ghi giảm, không thể lập phiếu ra cổng.", 422);
         var carrier = await db.Users.FirstOrDefaultAsync(u => u.Id == req.CarrierUserId, ct)
             ?? throw new DomainException("USER_NOT_FOUND", "Không tìm thấy cán bộ mang tài sản.", 404);
         if (!carrier.IsActive)
@@ -1214,6 +1218,18 @@ public class OperationsService(
             t.MaintenanceType, t.IssueDescription, t.ResolutionNote, t.ActualCost,
             t.IsRecoveryInitiative, t.IsUnrepairable, t.Status, t.ReportedBy.FullName,
             ineffective, t.CreatedAt, t.CompletedAt);
+    }
+
+    private static string? ValidateSafePhotoUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return null;
+        var trimmed = url.Trim();
+        if (trimmed.StartsWith("/", StringComparison.Ordinal) && !trimmed.StartsWith("//", StringComparison.Ordinal))
+            return trimmed;
+        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) &&
+            (uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) || uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase)))
+            return trimmed;
+        throw new DomainException("INVALID_PHOTO_URL", "Đường dẫn ảnh sự cố chỉ chấp nhận HTTP/HTTPS hoặc đường dẫn nội bộ hợp lệ.", 400);
     }
 
     private static IncidentReportDto MapIncident(IncidentReport i) =>

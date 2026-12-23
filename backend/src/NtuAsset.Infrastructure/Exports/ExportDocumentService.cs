@@ -126,7 +126,7 @@ public class ExportDocumentService : IExportDocumentService
         ws.Cell(2, 1).Value = $"BIỂU MẪU {formCode} (BAN HÀNH KÈM QĐ 686/QĐ-ĐHNT) — NĂM {year}";
         ws.Cell(2, 1).Style.Font.Bold = true;
         ws.Cell(2, 1).Style.Font.FontColor = XLColor.FromHtml("#0B3D91");
-        ws.Cell(3, 1).Value = $"Phạm vi công khai: {scopeTitle} (Đã lọc ẩn tuyệt đối tài sản bí mật nhà nước - Điều 8.1)";
+        ws.Cell(3, 1).Value = SafeExcelText($"Phạm vi công khai: {scopeTitle} (Đã lọc ẩn tuyệt đối tài sản bí mật nhà nước - Điều 8.1)");
 
         var headers = rows.Count > 0 ? rows[0].Keys.ToList() : new List<string> { "Thông báo" };
         for (var i = 0; i < headers.Count; i++)
@@ -417,8 +417,8 @@ public class ExportDocumentService : IExportDocumentService
         for (var r = 0; r < overview.ByUnit.Count; r++)
         {
             var u = overview.ByUnit[r];
-            ws2.Cell(4 + r, 1).Value = u.Key;
-            ws2.Cell(4 + r, 2).Value = u.Label;
+            ws2.Cell(4 + r, 1).Value = SafeExcelText(u.Key);
+            ws2.Cell(4 + r, 2).Value = SafeExcelText(u.Label);
             ws2.Cell(4 + r, 3).Value = u.Count;
             ws2.Cell(4 + r, 4).Value = u.OriginalCost;
             ws2.Cell(4 + r, 5).Value = u.RemainingValue;
@@ -593,7 +593,7 @@ public class ExportDocumentService : IExportDocumentService
         ws.Cell(1, 1).Value = "TRƯỜNG ĐẠI HỌC NHA TRANG — BÁO CÁO THỐNG KÊ TÀI SẢN THEO LÔ (TÀI SẢN ĐƠN VỊ)";
         ws.Cell(1, 1).Style.Font.Bold = true;
         ws.Cell(1, 1).Style.Font.FontSize = 13;
-        ws.Cell(2, 1).Value = $"Phạm vi: {scopeTitle} · Ngày xuất: {NowVietnam():dd/MM/yyyy HH:mm}";
+        ws.Cell(2, 1).Value = SafeExcelText($"Phạm vi: {scopeTitle} · Ngày xuất: {NowVietnam():dd/MM/yyyy HH:mm}");
 
         var headers = new[] { "STT", "Mã lô thiết bị", "Tên thiết bị", "Loại thiết bị", "Phiếu nhập", "Đơn vị", "Năm mua", "Số lượng", "Đơn giá (VNĐ)", "Thành tiền (VNĐ)" };
         for (var i = 0; i < headers.Length; i++)
@@ -646,7 +646,7 @@ public class ExportDocumentService : IExportDocumentService
         ws.Cell(1, 1).Value = "TRƯỜNG ĐẠI HỌC NHA TRANG — DANH SÁCH TÀI SẢN THEO MÃ (PHIÊN BẢN)";
         ws.Cell(1, 1).Style.Font.Bold = true;
         ws.Cell(1, 1).Style.Font.FontSize = 13;
-        ws.Cell(2, 1).Value = $"Phạm vi: {scopeTitle} · Tổng số: {assets.Count} phiên bản · Ngày xuất: {NowVietnam():dd/MM/yyyy HH:mm}";
+        ws.Cell(2, 1).Value = SafeExcelText($"Phạm vi: {scopeTitle} · Tổng số: {assets.Count} phiên bản · Ngày xuất: {NowVietnam():dd/MM/yyyy HH:mm}");
 
         var headers = new[] { "STT", "Mã tài sản", "Mã lô", "Tên thiết bị", "Loại thiết bị", "Phiếu nhập", "Năm mua", "Đơn vị", "Bộ phận SD / Phòng", "Người sử dụng", "Nguyên giá (VNĐ)", "Giá trị còn lại (VNĐ)", "Trạng thái" };
         for (var i = 0; i < headers.Length; i++)
@@ -699,7 +699,7 @@ public class ExportDocumentService : IExportDocumentService
         wsSum.Cell(1, 1).Value = "TRƯỜNG ĐẠI HỌC NHA TRANG — BÁO CÁO KẾT QUẢ KIỂM KÊ TÀI SẢN (GỬI PHÒNG KHTC)";
         wsSum.Cell(1, 1).Style.Font.Bold = true;
         wsSum.Cell(1, 1).Style.Font.FontSize = 13;
-        wsSum.Cell(2, 1).Value = $"Đợt kiểm kê: {title} ({sessionCode})";
+        wsSum.Cell(2, 1).Value = SafeExcelText($"Đợt kiểm kê: {title} ({sessionCode})");
         wsSum.Cell(3, 1).Value = $"Phạm vi: {scopeUnitName} · Mốc chốt: {ToVietnamTime(cutoff):dd/MM/yyyy HH:mm} · Ngày xuất: {NowVietnam():dd/MM/yyyy HH:mm}";
 
         var sumRows = new (string Label, int Value)[]
@@ -730,7 +730,7 @@ public class ExportDocumentService : IExportDocumentService
 
         // Sheet 2: Chi tiết phiên bản tài sản kiểm kê
         var ws = wb.Worksheets.Add("ChiTiet_KiemKe");
-        ws.Cell(1, 1).Value = $"CHI TIẾT KIỂM KÊ TÀI SẢN — {sessionCode}";
+        ws.Cell(1, 1).Value = SafeExcelText($"CHI TIẾT KIỂM KÊ TÀI SẢN — {sessionCode}");
         ws.Cell(1, 1).Style.Font.Bold = true;
         ws.Cell(1, 1).Style.Font.FontSize = 13;
         ws.Cell(2, 1).Value = $"{title} · Phạm vi: {scopeUnitName}";

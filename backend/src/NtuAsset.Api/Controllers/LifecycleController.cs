@@ -157,7 +157,7 @@ public class LifecycleController(AssetLifecycleService lifecycle) : ControllerBa
     [HttpGet("transfers/{id:guid}/signed-minute")]
     public async Task<IActionResult> DownloadSignedMinute(Guid id, CancellationToken ct)
     {
-        var (fileName, filePath) = await lifecycle.GetSignedMinuteFileAsync(id, ct);
+        var (fileName, filePath) = await lifecycle.GetSignedMinuteFileAsync(User.GetUnitId(), IsGlobalLifecycleActor(), id, ct);
         var ext = Path.GetExtension(fileName).ToLowerInvariant();
         var mime = ext switch
         {

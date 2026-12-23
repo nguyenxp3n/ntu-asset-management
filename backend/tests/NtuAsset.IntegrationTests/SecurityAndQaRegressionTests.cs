@@ -217,4 +217,35 @@ public class SecurityAndQaRegressionTests : IClassFixture<NtuTestFactory>
         var staffGet = await _client.SendAsync(AuthReq(HttpMethod.Get, $"/api/feedbacks/{fb.Id}", staff.AccessToken));
         Assert.Equal(HttpStatusCode.Forbidden, staffGet.StatusCode);
     }
+
+    [Fact]
+    public async Task AuditorBlockedOnMaintenanceAndIncident_PhotoUrlValidated_DashboardHidesSecret()
+    {
+        var admin = await LoginAsAsync("ADMIN01");
+        var auditor = await LoginAsAsync("TT001");
+        var staff = await LoginAsAsync("GV001");
+
+        var assets = (await (await _client.SendAsync(AuthReq(HttpMethod.Get, "/api/assets", admin.AccessToken)))
+            .Content.ReadFromJsonAsync<List<AssetDto>>(JsonOpts))!;
+        var target = assets.First(a => !a.IsStateSecret);
+
+        // AUDITOR is read-only: cannot create maintenance ticket or incident
+        var mResp = await _client.SendAsync(AuthReq(HttpMethod.Post, "/api/maintenance-tickets", auditor.AccessToken,
+            new CreateMaintenanceRequest(target.Id, MaintenanceType.REPAIR_01_BTBDSC, "Auditor write attempt")));
+        Assert.Equal(HttpStatusCode.Forbidden, mResp.StatusCode);
+
+        var iResp = await _client.SendAsync(AuthReq(HttpMethod.Post, "/api/incidents", auditor.AccessToken,
+            new CreateIncidentRequest(target.Id, IncidentSeverity.DAMAGED, "Auditor write attempt", null)));
+        Assert.Equal(HttpStatusCode.Forbidden, iResp.StatusCode);
+
+        // Unsafe javascript: PhotoUrl rejected
+        var badPhoto = await _client.SendAsync(AuthReq(HttpMethod.Post, "/api/incidents", staff.AccessToken,
+            new CreateIncidentRequest(target.Id, IncidentSeverity.DAMAGED, "XSS photo test", "javascript:alert(1)")));
+        Assert.Equal(HttpStatusCode.BadRequest, badPhoto.StatusCode);
+
+        // STAFF dashboard overview hides state-secret assets
+        var staffOv = (await (await _client.SendAsync(AuthReq(HttpMethod.Get, "/api/dashboard/overview?year=2026", staff.AccessToken)))
+            .Content.ReadFromJsonAsync<DashboardOverviewDto>(JsonOpts))!;
+        Assert.Equal(0, staffOv.StateSecretAssets);
+    }
 }

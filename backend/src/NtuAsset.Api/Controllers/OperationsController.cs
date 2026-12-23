@@ -25,6 +25,7 @@ public class OperationsController(OperationsService ops, IExportDocumentService 
         => Ok(await ops.GetMaintenanceDetailAsync(id, ct));
 
     [HttpPost("maintenance-tickets")]
+    [Authorize(Policy = PolicyNames.OperationalStaff)]
     public async Task<ActionResult<MaintenanceTicketDto>> CreateMaintenance([FromBody] CreateMaintenanceRequest req, CancellationToken ct)
         => Created("", await ops.CreateMaintenanceAsync(User.GetUserId(), req, ct));
 
@@ -71,6 +72,7 @@ public class OperationsController(OperationsService ops, IExportDocumentService 
         => Ok(await ops.GetIncidentDetailAsync(id, ct));
 
     [HttpPost("incidents")]
+    [Authorize(Policy = PolicyNames.OperationalStaff)]
     public async Task<ActionResult<IncidentReportDto>> ReportIncident([FromBody] CreateIncidentRequest req, CancellationToken ct)
         => Created("", await ops.ReportIncidentAsync(User.GetUserId(), User.GetUnitId(), req, ct));
 

@@ -363,6 +363,7 @@ public class AssetLifecycleService(
         if (tr.IsLocked)
             throw new DomainException("MINUTE_LOCKED", "Biên bản đã khóa cập nhật, không thể thay thế file đã ký.", 422);
 
+        var oldPath = tr.SignedMinuteFilePath;
         await db.ExecuteInTransactionAsync(async token =>
         {
             tr.SignedMinuteFileName = fileName;
@@ -372,13 +373,19 @@ public class AssetLifecycleService(
             await db.SaveChangesAsync(token);
         }, ct);
 
+        if (!string.IsNullOrWhiteSpace(oldPath) && !string.Equals(oldPath, storedPath, StringComparison.OrdinalIgnoreCase) && File.Exists(oldPath))
+            try { File.Delete(oldPath); } catch { /* ignore cleanup errors */ }
+
         return await GetTransferDtoAsync(transferId, ct);
     }
 
-    public async Task<(string FileName, string FilePath)> GetSignedMinuteFileAsync(Guid transferId, CancellationToken ct = default)
+    public async Task<(string FileName, string FilePath)> GetSignedMinuteFileAsync(
+        Guid actorUnitId, bool isGlobalAdmin, Guid transferId, CancellationToken ct = default)
     {
         var tr = await db.TransferRequests.FirstOrDefaultAsync(t => t.Id == transferId, ct)
             ?? throw new DomainException("TRANSFER_NOT_FOUND", "Không tìm thấy biên bản.", 404);
+        if (!isGlobalAdmin && tr.FromUnitId != actorUnitId && tr.ToUnitId != actorUnitId)
+            throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền tải biên bản của đơn vị khác.", 403);
         if (string.IsNullOrWhiteSpace(tr.SignedMinuteFilePath) || !File.Exists(tr.SignedMinuteFilePath))
             throw new DomainException("MINUTE_FILE_NOT_FOUND", "Biên bản chưa có file đính kèm đã ký.", 404);
         return (tr.SignedMinuteFileName ?? "bien-ban.pdf", tr.SignedMinuteFilePath);
@@ -962,7 +969,7 @@ public class AssetLifecycleService(
         {
             if (d.Asset.Status == AssetStatus.PENDING_DISPOSAL)
             {
-                d.Asset.Status = d.Asset.AssignedUserId.HasValue || d.Asset.CurrentLocationId.HasValue
+                d.Asset.Status = d.Asset.AssignedUserId.HasValue || d.Asset.PutInUseDate.HasValue
                     ? AssetStatus.IN_USE
                     : AssetStatus.IN_STOCK;
                 d.Asset.UpdatedAt = DateTimeOffset.UtcNow;
@@ -1147,6 +1154,8 @@ public class AssetLifecycleService(
             }
             else if (plan.Status == WorkflowStatus.PENDING_APPROVAL && (isRector || delegatorId.HasValue))
             {
+                if (plan.BudgetedByFinanceId is null)
+                    throw new DomainException("WF01_FINANCE_STEP_REQUIRED", "Kế hoạch mua sắm phải qua bước lập dự toán của Phòng Tài chính trước khi phê duyệt.", 422);
                 plan.ApprovedByRectorId = actorId;
                 plan.ActedAsDelegateForId = isRector ? null : delegatorId;
                 plan.Status = WorkflowStatus.APPROVED;

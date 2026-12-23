@@ -483,7 +483,7 @@ public class AssetCatalogService(
             rows = await query.Skip((page - 1) * pageSize).Take(pageSize).ToListAsync(ct);
         }
 
-        var (vouchers, years) = await GetFilterFacetsAsync(restrictToUnitId, ct);
+        var (vouchers, years) = await GetFilterFacetsAsync(restrictToUnitId, canSeeStateSecret, ct);
         var totalPages = Math.Max(1, (int)Math.Ceiling(totalCount / (double)pageSize));
 
         return new PagedAssetsResponse<AssetDto>(rows.Select(MapAsset).ToList(), totalCount, page, pageSize, totalPages, vouchers, years);
@@ -540,7 +540,7 @@ public class AssetCatalogService(
         var pageSize = Math.Clamp(filter.PageSize, 5, 200);
         var list = await BuildSortedBatchSummariesAsync(filter, restrictToUnitId, canSeeStateSecret, ct);
         var paged = list.Skip((page - 1) * pageSize).Take(pageSize).ToList();
-        var (vouchers, years) = await GetFilterFacetsAsync(restrictToUnitId, ct);
+        var (vouchers, years) = await GetFilterFacetsAsync(restrictToUnitId, canSeeStateSecret, ct);
         var totalPages = Math.Max(1, (int)Math.Ceiling(list.Count / (double)pageSize));
 
         return new PagedAssetsResponse<AssetBatchSummaryDto>(paged, list.Count, page, pageSize, totalPages, vouchers, years);
@@ -559,7 +559,10 @@ public class AssetCatalogService(
             allFiltered = ApplyNonAsciiTextFilters(allFiltered, filter).ToList();
 
         // Total instances globally per BatchCode (for x/y column, e.g. 1/1 or 12/15)
-        var batchTotals = await db.Assets
+        var totalsQuery = db.Assets.AsQueryable();
+        if (!canSeeStateSecret)
+            totalsQuery = totalsQuery.Where(a => !a.IsStateSecret);
+        var batchTotals = await totalsQuery
             .GroupBy(a => a.BatchCode ?? a.AssetCode)
             .Select(g => new { Code = g.Key, Total = g.Count() })
             .ToDictionaryAsync(x => x.Code, x => x.Total, StringComparer.OrdinalIgnoreCase, ct);
@@ -713,9 +716,11 @@ public class AssetCatalogService(
         return new CreateAssetBatchResult(batchCode, saved.Count, candidateCodes.First(), candidateCodes.Last(), saved.Select(MapAsset).ToList());
     }
 
-    private async Task<(List<string> Vouchers, List<int> Years)> GetFilterFacetsAsync(Guid? restrictToUnitId, CancellationToken ct)
+    private async Task<(List<string> Vouchers, List<int> Years)> GetFilterFacetsAsync(Guid? restrictToUnitId, bool canSeeStateSecret, CancellationToken ct)
     {
         var query = db.Assets.AsQueryable();
+        if (!canSeeStateSecret)
+            query = query.Where(a => !a.IsStateSecret);
         if (restrictToUnitId.HasValue)
         {
             var allowedUnits = await GetUnitSubtreeIdsAsync(restrictToUnitId.Value, ct);

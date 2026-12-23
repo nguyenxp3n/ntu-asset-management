@@ -14,15 +14,18 @@ public class DashboardService(IAppDbContext db, IAuditLogService audit)
 {
     private static readonly SemaphoreSlim DepreciationLock = new(1, 1);
 
-    public async Task<DashboardOverviewDto> GetOverviewAsync(int year, int? quarter, CancellationToken ct = default)
+    public async Task<DashboardOverviewDto> GetOverviewAsync(int year, int? quarter, bool canSeeStateSecret = true, CancellationToken ct = default)
     {
         if (quarter.HasValue && (quarter.Value < 1 || quarter.Value > 4))
             throw new DomainException("INVALID_QUARTER", "Quý báo cáo phải nằm trong khoảng từ 1 đến 4.", 400);
 
-        var assets = await db.Assets
+        var assetsQuery = db.Assets
             .Include(a => a.ManagingUnit)
             .Include(a => a.Model).ThenInclude(m => m.Category)
-            .ToListAsync(ct);
+            .AsQueryable();
+        if (!canSeeStateSecret)
+            assetsQuery = assetsQuery.Where(a => !a.IsStateSecret);
+        var assets = await assetsQuery.ToListAsync(ct);
 
         var units = await db.OrganizationUnits.ToListAsync(ct);
         var totalLocations = await db.Locations.CountAsync(ct);
@@ -144,20 +147,26 @@ public class DashboardService(IAppDbContext db, IAuditLogService audit)
     /// <summary>
     /// 4 Cảnh báo Thông minh chuẩn QĐ 686/QĐ-ĐHNT (ALERT-01 -> ALERT-04).
     /// </summary>
-    public async Task<SmartAlertsResponse> GetSmartAlertsAsync(CancellationToken ct = default)
+    public async Task<SmartAlertsResponse> GetSmartAlertsAsync(bool canSeeStateSecret = true, CancellationToken ct = default)
     {
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
         var now = DateTimeOffset.UtcNow;
         var alerts = new List<SmartAlertItemDto>();
 
-        var assets = await db.Assets
+        var assetsQuery = db.Assets
             .Include(a => a.ManagingUnit)
             .Include(a => a.Model).ThenInclude(m => m.Category)
-            .ToListAsync(ct);
+            .AsQueryable();
+        if (!canSeeStateSecret)
+            assetsQuery = assetsQuery.Where(a => !a.IsStateSecret);
+        var assets = await assetsQuery.ToListAsync(ct);
 
         var usageLogs = await db.AssetUsageLogs.ToListAsync(ct);
         var tickets = await db.MaintenanceTickets.ToListAsync(ct);
-        var contracts = await db.ExploitationContracts.Include(c => c.Asset).ThenInclude(a => a.ManagingUnit).ToListAsync(ct);
+        var contractsQuery = db.ExploitationContracts.Include(c => c.Asset).ThenInclude(a => a.ManagingUnit).AsQueryable();
+        if (!canSeeStateSecret)
+            contractsQuery = contractsQuery.Where(c => !c.Asset.IsStateSecret);
+        var contracts = await contractsQuery.ToListAsync(ct);
         var consumables = await db.ConsumableBatches.Include(c => c.Unit).ToListAsync(ct);
         var licenses = await db.SoftwareLicenses.Include(l => l.ManagingUnit).ToListAsync(ct);
 
