@@ -118,7 +118,7 @@ npm run dev
 
 ## 🛡️ Kiểm thử & Bảo mật
 
-- **Cơ sở dữ liệu & Kiểm thử:** `32 bảng` (`DbSet<T>` trong `AppDbContext.cs`), `5 EF Core Migrations` (mới nhất `20261224140240_AddAssetTechnicianAndCustody`), `9 vai trò RBAC`, bộ kiểm thử tích hợp đạt **`81/81`** (`dotnet test -c Release`: 64 nền + 8 Option 3 + 9 hồi quy Diff Security Audit), Frontend `npm run lint` (`0 errors`) & `npm run build` (`0 errors`). Pipeline GitHub Actions CI/CD gần nhất trên nhánh `main`: Run **`51342066087`** (commit `28a7ba9`, trước khi đẩy bản nâng cấp Option 3).
+- **Cơ sở dữ liệu & Kiểm thử:** `32 bảng` (`DbSet<T>` trong `AppDbContext.cs`), `5 EF Core Migrations` (mới nhất `20261224140240_AddAssetTechnicianAndCustody`), `9 vai trò RBAC`, bộ kiểm thử tích hợp đạt **`81/81`** (`dotnet test -c Release`: 64 nền + 8 Option 3 + 9 hồi quy Diff Security Audit), Frontend `npm run lint` (`0 errors`) & `npm run build` (`0 errors`), GitHub Actions CI/CD Run **`51612848112`** (nhánh `main`, commit `c060870`, đạt **3/3 jobs**: Backend .NET 10, Frontend Vite, Docker Compose & Image Build).
 - **6 bất biến bảo mật S1–S6 & Tăng cường bảo mật sau Diff Security Audit (17/17 lỗi High/Medium/Important đã vá):**
   - `S1` Cô lập phạm vi cây đơn vị toàn diện (tách phạm vi ghi riêng cho `LAB_COORD`/`AUDITOR`, cô lập dòng kiểm kê thừa ngoài sổ `SURPLUS` theo đơn vị, kiểm tra quyền sở hữu license trước khi kiểm tra mục tiêu và phạm vi đơn vị của người nhận bản quyền).
   - `S2` Chặn tuyệt đối rò rỉ tài sản bí mật Nhà nước (`!IsStateSecret`) trên biên bản gom nhiều tài sản (`Asset` + `Items`), phản hồi `404` đồng nhất (triệt tiêu existence oracle trên quét QR kiểm kê, bảo trì, sự cố, bản quyền), chỉ cho phép `INFRA_IT_ADMIN` nhận phân công bảo trì hoặc thông báo sự cố tài sản mật.
