@@ -78,7 +78,8 @@ public class AdminUserService(
 
         var hasActivity =
             await db.AuditLogs.AnyAsync(a => a.ActorId == userId, ct) ||
-            await db.Assets.AnyAsync(a => a.AssignedUserId == userId, ct) ||
+            await db.Assets.AnyAsync(a => a.AssignedUserId == userId || a.OperatorUserId == userId, ct) ||
+            await db.Locations.AnyAsync(l => l.CustodianUserId == userId, ct) ||
             await db.AssetDocuments.AnyAsync(d => d.UploadedById == userId, ct) ||
             await db.AssetRevaluations.AnyAsync(r => r.ApprovedById == userId, ct) ||
             await db.ProcurementPlans.AnyAsync(p => p.CreatedById == userId || p.ReviewedByHtId == userId || p.BudgetedByFinanceId == userId || p.ApprovedByRectorId == userId, ct) ||
@@ -87,7 +88,7 @@ public class AdminUserService(
             await db.DisposalRequests.AnyAsync(d => d.RequestedById == userId || d.ApprovedById == userId, ct) ||
             await db.ConsumableTransactions.AnyAsync(t => t.ActorId == userId || t.ConfirmedByFinanceId == userId, ct) ||
             await db.LicenseAssignments.AnyAsync(l => l.UserId == userId, ct) ||
-            await db.MaintenanceTickets.AnyAsync(m => m.ReportedById == userId || m.HandledByHtId == userId, ct) ||
+            await db.MaintenanceTickets.AnyAsync(m => m.ReportedById == userId || m.HandledByHtId == userId || m.AssignedTechnicianId == userId, ct) ||
             await db.IncidentReports.AnyAsync(i => i.ReporterId == userId, ct) ||
             await db.AuditSessions.AnyAsync(s => s.CreatedById == userId, ct) ||
             await db.AuditItems.AnyAsync(i => i.ScannedById == userId, ct) ||
@@ -233,6 +234,19 @@ public class AdminUserService(
         var unit = await db.OrganizationUnits.FirstOrDefaultAsync(u => u.Id == request.UnitId, ct)
             ?? throw new DomainException("ORG_UNIT_NOT_FOUND", "Không tìm thấy đơn vị công tác.", 404);
 
+        var now = DateTimeOffset.UtcNow;
+        var hadMaintExecRole = user.UserRoles.Any(r =>
+            (r.RoleCode == SystemRole.ASSET_TECHNICIAN || r.RoleCode == SystemRole.INFRA_IT_ADMIN) && r.IsCurrentlyValid(now));
+        var willHaveMaintExecRole = request.Roles.Any(r =>
+            (r.RoleCode == SystemRole.ASSET_TECHNICIAN || r.RoleCode == SystemRole.INFRA_IT_ADMIN) &&
+            (!r.ValidFrom.HasValue || r.ValidFrom.Value <= now) &&
+            (!r.ValidTo.HasValue || r.ValidTo.Value >= now));
+
+        if (user.UnitId != unit.Id)
+            await EnsureNoActiveCustodyResponsibilitiesAsync(user.Id, "chuyển đơn vị công tác", ct);
+        else if (hadMaintExecRole && !willHaveMaintExecRole)
+            await EnsureNoActiveCustodyResponsibilitiesAsync(user.Id, "gỡ vai trò kỹ thuật viên/quản trị hạ tầng", ct);
+
         var beforeSnapshot = new
         {
             user.FullName,
@@ -328,6 +342,9 @@ public class AdminUserService(
             .FirstOrDefaultAsync(u => u.Id == userId, ct)
             ?? throw new DomainException("USER_NOT_FOUND", "Không tìm thấy tài khoản.", 404);
 
+        if (!request.IsActive)
+            await EnsureNoActiveCustodyResponsibilitiesAsync(user.Id, "khóa tài khoản", ct);
+
         var oldActive = user.IsActive;
 
         await db.ExecuteInTransactionAsync(async token =>
@@ -347,6 +364,26 @@ public class AdminUserService(
         }, ct);
 
         return MapUser(user, DateTimeOffset.UtcNow);
+    }
+
+    private async Task EnsureNoActiveCustodyResponsibilitiesAsync(Guid userId, string actionLabel, CancellationToken ct)
+    {
+        var activeLocations = await db.Locations.CountAsync(l => l.IsActive && l.CustodianUserId == userId, ct);
+        var activeAssets = await db.Assets.CountAsync(a =>
+            a.OperatorUserId == userId &&
+            a.Status != AssetStatus.LIQUIDATED &&
+            a.Status != AssetStatus.DESTROYED &&
+            a.Status != AssetStatus.WRITTEN_OFF, ct);
+        var openTickets = await db.MaintenanceTickets.CountAsync(t =>
+            t.AssignedTechnicianId == userId && t.Status == WorkflowStatus.APPROVED, ct);
+
+        if (activeLocations > 0 || activeAssets > 0 || openTickets > 0)
+        {
+            throw new DomainException(
+                "CUSTODIAN_HANDOVER_REQUIRED",
+                $"Không thể {actionLabel} vì nhân sự vẫn đang trực tiếp phụ trách {activeLocations} phòng/vị trí, {activeAssets} thiết bị đang vận hành và {openTickets} phiếu bảo trì đang xử lý. Vui lòng bàn giao người phụ trách thay thế trước.",
+                422);
+        }
     }
 
     public async Task<BulkImportUsersResult> ImportUsersExcelAsync(Guid actorId, Stream excelStream, CancellationToken ct = default)

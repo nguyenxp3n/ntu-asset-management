@@ -29,7 +29,9 @@ ENV ASPNETCORE_URLS=http://+:8080
 ENV TZ=Asia/Ho_Chi_Minh
 
 COPY --from=build /app/publish .
-RUN mkdir -p /app/App_Data/minutes
+RUN mkdir -p /app/App_Data/minutes && chown -R $APP_UID:$APP_UID /app/App_Data
+
+USER $APP_UID
 
 EXPOSE 8080
 

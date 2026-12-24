@@ -33,6 +33,8 @@ public class Asset : BaseEntity
     public Guid? HomeLocationId { get; set; }
     public Guid? CurrentLocationId { get; set; }
     public Guid? AssignedUserId { get; set; }
+    /// <summary>Option 3: Cán bộ / Kỹ thuật viên trực tiếp vận hành, bảo dưỡng thiết bị (tách bạch với AssignedUserId là người dùng cuối).</summary>
+    public Guid? OperatorUserId { get; set; }
     public Guid? QuotaStandardId { get; set; }
 
     /// <summary>BR-20 (Điều 30.2): Liên kết tài sản bồi thường hiện vật thay thế cho tài sản bị mất.</summary>
@@ -67,6 +69,7 @@ public class Asset : BaseEntity
     public Location? HomeLocation { get; set; }
     public Location? CurrentLocation { get; set; }
     public User? AssignedUser { get; set; }
+    public User? OperatorUser { get; set; }
     public QuotaStandard? QuotaStandard { get; set; }
     public Asset? ReplacesAsset { get; set; }
 

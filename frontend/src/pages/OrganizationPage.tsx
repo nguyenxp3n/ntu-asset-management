@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { Modal } from '../components/DetailModal';
 import {
   ASSET_STATUS_LABELS,
+  type AssignableUserItem,
   type LocationDetailResponse,
   type LocationItem,
   type OrgUnitDetailResponse,
@@ -19,6 +20,7 @@ export function OrganizationPage() {
   const isAdmin = hasRole('INFRA_IT_ADMIN');
   const [units, setUnits] = useState<OrganizationUnit[]>([]);
   const [locations, setLocations] = useState<LocationItem[]>([]);
+  const [assignableUsers, setAssignableUsers] = useState<AssignableUserItem[]>([]);
   const [tab, setTab] = useState<'units' | 'locations'>('locations');
   const [filterBuildingId, setFilterBuildingId] = useState<string>('ALL');
   const [error, setError] = useState<string | null>(null);
@@ -35,6 +37,7 @@ export function OrganizationPage() {
   const [roomNumber, setRoomNumber] = useState('');
   const [roomCustomTitle, setRoomCustomTitle] = useState('');
   const [locUnitId, setLocUnitId] = useState('');
+  const [locCustodianId, setLocCustodianId] = useState('');
   const [locType, setLocType] = useState<'ROOM' | 'LAB' | 'WAREHOUSE'>('ROOM');
   const [isShared, setIsShared] = useState(true);
 
@@ -43,6 +46,7 @@ export function OrganizationPage() {
   const [editLoc, setEditLoc] = useState<LocationItem | null>(null);
   const [editLocName, setEditLocName] = useState('');
   const [editLocUnitId, setEditLocUnitId] = useState('');
+  const [editLocCustodianId, setEditLocCustodianId] = useState('');
   const [editLocParentId, setEditLocParentId] = useState('');
   const [editLocType, setEditLocType] = useState<LocationItem['locationType']>('ROOM');
   const [editLocShared, setEditLocShared] = useState(true);
@@ -62,16 +66,18 @@ export function OrganizationPage() {
   const selectedBuilding = buildings.find((b) => b.id === selectedBuildingId) ?? buildings[0];
 
   const fetchOrgData = async () => {
-    const [uRes, lRes] = await Promise.all([
+    const [uRes, lRes, usrRes] = await Promise.all([
       api.get<OrganizationUnit[]>('/org-units'),
       api.get<LocationItem[]>('/locations'),
+      isAdmin ? api.get<AssignableUserItem[]>('/transfers/assignable-users') : Promise.resolve({ data: [] as AssignableUserItem[] }),
     ]);
-    return { units: uRes.data, locations: lRes.data };
+    return { units: uRes.data, locations: lRes.data, users: usrRes.data };
   };
 
-  const applyOrgData = (unitList: OrganizationUnit[], locationList: LocationItem[]) => {
+  const applyOrgData = (unitList: OrganizationUnit[], locationList: LocationItem[], userList: AssignableUserItem[]) => {
     setUnits(unitList);
     setLocations(locationList);
+    if (isAdmin) setAssignableUsers(userList);
     if (unitList.length > 0) {
       const ht = unitList.find((u) => u.code === 'P_HTCNTT') ?? unitList[0];
       setLocUnitId((prev) => prev || ht.id);
@@ -85,7 +91,7 @@ export function OrganizationPage() {
   const loadData = async () => {
     try {
       const data = await fetchOrgData();
-      applyOrgData(data.units, data.locations);
+      applyOrgData(data.units, data.locations, data.users);
     } catch (err) {
       setError(extractApiError(err));
     }
@@ -96,7 +102,7 @@ export function OrganizationPage() {
     fetchOrgData()
       .then((data) => {
         if (!active) return;
-        applyOrgData(data.units, data.locations);
+        applyOrgData(data.units, data.locations, data.users);
       })
       .catch((err) => {
         if (active) setError(extractApiError(err));
@@ -153,10 +159,12 @@ export function OrganizationPage() {
         parentLocationId: selectedBuilding.id,
         locationType: locType,
         isSharedFacility: isShared,
+        custodianUserId: locCustodianId || null,
       });
       setNotice(`Đã tạo phòng ${generatedLabel} (Mã: ${generatedCode}) thuộc ${selectedBuilding.name}.`);
       setRoomNumber('');
       setRoomCustomTitle('');
+      setLocCustodianId('');
       await loadData();
     } catch (err) {
       setError(extractApiError(err));
@@ -177,6 +185,7 @@ export function OrganizationPage() {
     setEditLoc(l);
     setEditLocName(l.name);
     setEditLocUnitId(l.unitId);
+    setEditLocCustodianId(l.custodianUserId ?? '');
     setEditLocParentId(l.parentLocationId ?? '');
     setEditLocType(l.locationType);
     setEditLocShared(l.isSharedFacility);
@@ -196,6 +205,7 @@ export function OrganizationPage() {
         locationType: editLocType,
         isSharedFacility: editLocShared,
         isActive: editLocActive,
+        custodianUserId: editLocCustodianId || null,
       });
       setEditLoc(null);
       setNotice(`Đã cập nhật địa điểm ${editLoc.code}.`);
@@ -399,10 +409,25 @@ export function OrganizationPage() {
                 </button>
               </div>
 
-              <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
-                <input type="checkbox" checked={isShared} onChange={(e) => setIsShared(e.target.checked)} />
-                <span>Phòng dùng chung (Giảng đường / Hội trường / Lab dùng chung)</span>
-              </label>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                  <input type="checkbox" checked={isShared} onChange={(e) => setIsShared(e.target.checked)} />
+                  <span>Phòng dùng chung (Giảng đường / Hội trường / Lab dùng chung)</span>
+                </label>
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="font-semibold text-slate-700 whitespace-nowrap">KTV / Cán bộ phụ trách phòng:</span>
+                  <select
+                    value={locCustodianId}
+                    onChange={(e) => setLocCustodianId(e.target.value)}
+                    className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white min-w-[220px]"
+                  >
+                    <option value="">-- Chưa phân công --</option>
+                    {assignableUsers.map((u) => (
+                      <option key={u.userId} value={u.userId}>{u.employeeCode} — {u.fullName} ({u.unitName})</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
             </form>
           )}
 
@@ -438,6 +463,7 @@ export function OrganizationPage() {
                   <th className="px-4 py-3">Thuộc tòa nhà</th>
                   <th className="px-4 py-3">Loại</th>
                   <th className="px-4 py-3">Đơn vị quản lý</th>
+                  <th className="px-4 py-3">Phụ trách phòng (KTV)</th>
                   <th className="px-4 py-3">Dùng chung</th>
                   <th className="px-4 py-3 text-right">Thao tác</th>
                 </tr>
@@ -453,6 +479,9 @@ export function OrganizationPage() {
                     <td className="px-4 py-3 text-xs text-slate-500 whitespace-nowrap">{l.parentLocationName ?? 'Khu nhà chính'}</td>
                     <td className="px-4 py-3 text-xs font-semibold text-slate-600 whitespace-nowrap">{viEnum(l.locationType, LOCATION_TYPE_VI)}</td>
                     <td className="px-4 py-3 text-xs text-slate-600 min-w-[160px]">{l.unitName}</td>
+                    <td className="px-4 py-3 text-xs text-teal-700 font-medium whitespace-nowrap">
+                      {l.custodianUserName ?? <span className="text-slate-400 font-normal">—</span>}
+                    </td>
                     <td className="px-4 py-3 whitespace-nowrap">
                       {l.isSharedFacility && (
                         <span className="inline-flex items-center whitespace-nowrap px-2.5 py-0.5 text-[11px] font-semibold bg-blue-50 text-blue-700 border border-blue-200 rounded-full">
@@ -585,6 +614,7 @@ export function OrganizationPage() {
             <div><span className="text-slate-500">Thuộc khu nhà:</span> <strong>{locDetail.location.parentLocationName ?? 'Khu nhà chính'}</strong></div>
             <div><span className="text-slate-500">Đơn vị quản lý:</span> <strong>{locDetail.location.unitName}</strong></div>
             <div><span className="text-slate-500">Tính chất:</span> <strong>{locDetail.location.isSharedFacility ? 'Dùng chung toàn Trường' : 'Quản lý riêng đơn vị'}</strong></div>
+            <div className="col-span-2"><span className="text-slate-500">KTV / Cán bộ phụ trách phòng:</span> <strong className="text-teal-700">{locDetail.location.custodianUserName ?? 'Chưa phân công'}</strong></div>
           </div>
 
           {locDetail.childRooms.length > 0 && (
@@ -659,6 +689,15 @@ export function OrganizationPage() {
               <label className="block text-xs font-semibold text-slate-700 mb-1">Đơn vị quản lý</label>
               <select value={editLocUnitId} onChange={(e) => setEditLocUnitId(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white">
                 {units.map((u) => <option key={u.id} value={u.id}>{u.code} — {u.name}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">KTV / Cán bộ trực tiếp phụ trách phòng</label>
+              <select value={editLocCustodianId} onChange={(e) => setEditLocCustodianId(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white">
+                <option value="">-- Chưa phân công / Bàn giao trống --</option>
+                {assignableUsers.map((u) => (
+                  <option key={u.userId} value={u.userId}>{u.employeeCode} — {u.fullName} ({u.unitName})</option>
+                ))}
               </select>
             </div>
             <div className="flex gap-5 pt-1 text-xs">

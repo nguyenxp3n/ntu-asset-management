@@ -57,6 +57,7 @@ export function OperationsUsagePage() {
     'FINANCE_STAFF',
     'LAB_COORD',
     'UNIT_MANAGER',
+    'ASSET_TECHNICIAN',
     'STAFF',
     'GATE_SECURITY'
   );

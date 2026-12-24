@@ -83,13 +83,19 @@ builder.Services.AddAuthorizationBuilder()
     .AddPolicy(PolicyNames.AdminOrRector, p => p.AddRequirements(new ActiveRoleRequirement(SystemRole.INFRA_IT_ADMIN, SystemRole.RECTOR)))
     .AddPolicy(PolicyNames.FinanceOrAdmin, p => p.AddRequirements(new ActiveRoleRequirement(SystemRole.INFRA_IT_ADMIN, SystemRole.FINANCE_STAFF, SystemRole.RECTOR)))
     .AddPolicy(PolicyNames.UnitManagerOrAdmin, p => p.AddRequirements(new ActiveRoleRequirement(SystemRole.INFRA_IT_ADMIN, SystemRole.UNIT_MANAGER, SystemRole.FINANCE_STAFF, SystemRole.RECTOR)))
+    .AddPolicy(PolicyNames.UnitAssetOperator, p => p.AddRequirements(new ActiveRoleRequirement(
+        SystemRole.INFRA_IT_ADMIN, SystemRole.UNIT_MANAGER, SystemRole.FINANCE_STAFF, SystemRole.RECTOR, SystemRole.ASSET_TECHNICIAN)))
+    .AddPolicy(PolicyNames.AuditOperator, p => p.AddRequirements(new ActiveRoleRequirement(
+        SystemRole.INFRA_IT_ADMIN, SystemRole.FINANCE_STAFF, SystemRole.UNIT_MANAGER, SystemRole.ASSET_TECHNICIAN, SystemRole.LAB_COORD)))
+    .AddPolicy(PolicyNames.MaintenanceExecutor, p => p.AddRequirements(new ActiveRoleRequirement(
+        SystemRole.INFRA_IT_ADMIN, SystemRole.ASSET_TECHNICIAN)))
     .AddPolicy(PolicyNames.AuditViewer, p => p.AddRequirements(new ActiveRoleRequirement(
         SystemRole.INFRA_IT_ADMIN, SystemRole.RECTOR, SystemRole.FINANCE_STAFF, SystemRole.AUDITOR)))
     .AddPolicy(PolicyNames.GateSecurityOrAdmin, p => p.AddRequirements(new ActiveRoleRequirement(
         SystemRole.GATE_SECURITY, SystemRole.INFRA_IT_ADMIN)))
     .AddPolicy(PolicyNames.OperationalStaff, p => p.AddRequirements(new ActiveRoleRequirement(
         SystemRole.INFRA_IT_ADMIN, SystemRole.RECTOR, SystemRole.FINANCE_STAFF, SystemRole.LAB_COORD,
-        SystemRole.UNIT_MANAGER, SystemRole.STAFF, SystemRole.GATE_SECURITY)));
+        SystemRole.UNIT_MANAGER, SystemRole.ASSET_TECHNICIAN, SystemRole.STAFF, SystemRole.GATE_SECURITY)));
 
 // Controllers & OpenAPI (.NET 10 + Scalar UI)
 builder.Services.AddControllers()
@@ -106,6 +112,8 @@ builder.Services.AddRateLimiter(opt =>
     opt.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
     var authPermitLimit = builder.Configuration.GetValue<int?>("RateLimiting:AuthPermitPerMinute")
         ?? (builder.Environment.IsDevelopment() ? 120 : 20);
+    var publicExportPermitLimit = builder.Configuration.GetValue<int?>("RateLimiting:PublicExportPermitPerMinute")
+        ?? (builder.Environment.IsDevelopment() ? 120 : 30);
 
     opt.AddPolicy("AuthStrict", context =>
         RateLimitPartition.GetFixedWindowLimiter(
@@ -113,6 +121,16 @@ builder.Services.AddRateLimiter(opt =>
             factory: _ => new FixedWindowRateLimiterOptions
             {
                 PermitLimit = authPermitLimit,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            }));
+
+    opt.AddPolicy("PublicExport", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = publicExportPermitLimit,
                 Window = TimeSpan.FromMinutes(1),
                 QueueLimit = 0
             }));

@@ -8,7 +8,8 @@ public sealed record AllocateAssetRequest(
     Guid? AssignedUserId,
     DateOnly? PutInUseDate,
     string? DocumentRefNo,
-    string? QuotaExceptionReason);
+    string? QuotaExceptionReason,
+    Guid? OperatorUserId = null);
 
 public sealed record AllocateAssetResult(
     AssetDto Asset,

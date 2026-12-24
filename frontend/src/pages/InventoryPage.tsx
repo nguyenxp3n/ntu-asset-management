@@ -38,7 +38,7 @@ const TX_TYPE_VI: Record<string, string> = {
 export function InventoryPage() {
   const { hasRole } = useAuth();
   const isAdmin = hasRole('INFRA_IT_ADMIN');
-  const canUseOrAssign = hasRole('INFRA_IT_ADMIN', 'UNIT_MANAGER', 'FINANCE_STAFF', 'RECTOR');
+  const canUseOrAssign = hasRole('INFRA_IT_ADMIN', 'UNIT_MANAGER', 'FINANCE_STAFF', 'RECTOR', 'ASSET_TECHNICIAN');
   const canDisposeExpired = hasRole('INFRA_IT_ADMIN', 'FINANCE_STAFF', 'RECTOR');
   const [searchParams] = useSearchParams();
   const initialTab = searchParams.get('tab');

@@ -158,7 +158,9 @@ public sealed record AssetDto(
     int InstanceNo = 1,
     int BatchTotalQuantity = 1,
     string? ReceiptVoucherNo = null,
-    int? PurchaseYear = null);
+    int? PurchaseYear = null,
+    Guid? OperatorUserId = null,
+    string? OperatorUserName = null);
 
 public sealed record AssetBatchSummaryDto(
     string BatchCode,
@@ -223,7 +225,8 @@ public sealed record AssetQueryFilter(
     string? SortBy = "name",
     string? SortDir = "asc",
     int Page = 1,
-    int PageSize = 30);
+    int PageSize = 30,
+    bool OnlyMyCustody = false);
 
 public sealed record AssetDetailDto(
     AssetDto Asset,
@@ -254,7 +257,8 @@ public sealed record UpdateAssetRequest(
     DateOnly? InsuranceExpiry,
     bool IsStateSecret,
     decimal? OriginalCostAttempt, // Nếu cố tình sửa trực tiếp -> BR-15 chặn 422!
-    string? CustomSpecsJson);
+    string? CustomSpecsJson,
+    Guid? OperatorUserId = null);
 
 public sealed record BulkImportAssetsResult(
     int TotalRows,

@@ -196,6 +196,7 @@ public class OrganizationService(IAppDbContext db, IAuditLogService audit)
         var query = db.Locations
             .Include(l => l.Unit)
             .Include(l => l.ParentLocation)
+            .Include(l => l.CustodianUser)
             .AsQueryable();
 
         if (unitId.HasValue) query = query.Where(l => l.UnitId == unitId.Value);
@@ -203,7 +204,8 @@ public class OrganizationService(IAppDbContext db, IAuditLogService audit)
         var items = await query.OrderBy(l => l.LocationType).ThenBy(l => l.Code).ToListAsync(ct);
         return items.Select(l => new LocationDto(
             l.Id, l.Code, l.Name, l.UnitId, l.Unit.Name,
-            l.ParentLocationId, l.ParentLocation?.Name, l.LocationType, l.IsSharedFacility, l.IsActive)).ToList();
+            l.ParentLocationId, l.ParentLocation?.Name, l.LocationType, l.IsSharedFacility, l.IsActive,
+            l.CustodianUserId, l.CustodianUser?.FullName)).ToList();
     }
 
     public async Task<LocationDto> CreateLocationAsync(Guid actorId, CreateLocationRequest request, CancellationToken ct = default)
@@ -240,6 +242,15 @@ public class OrganizationService(IAppDbContext db, IAuditLogService audit)
                 ?? throw new DomainException("LOCATION_PARENT_NOT_FOUND", "Không tìm thấy địa điểm cấp trên.", 404);
         }
 
+        User? custodian = null;
+        if (request.CustodianUserId.HasValue)
+        {
+            custodian = await db.Users.FirstOrDefaultAsync(u => u.Id == request.CustodianUserId.Value, ct)
+                ?? throw new DomainException("USER_NOT_FOUND", "Không tìm thấy cán bộ/KTV phụ trách phòng.", 404);
+            if (!custodian.IsActive)
+                throw new DomainException("USER_INACTIVE", "Cán bộ/KTV phụ trách phòng đang bị khóa tài khoản.", 422);
+        }
+
         var entity = new Location
         {
             Code = code,
@@ -248,6 +259,7 @@ public class OrganizationService(IAppDbContext db, IAuditLogService audit)
             ParentLocationId = parent?.Id,
             LocationType = request.LocationType,
             IsSharedFacility = request.IsSharedFacility,
+            CustodianUserId = custodian?.Id,
             IsActive = true
         };
 
@@ -255,13 +267,14 @@ public class OrganizationService(IAppDbContext db, IAuditLogService audit)
         {
             db.Add(entity);
             audit.StageLog("Location", entity.Id, "CREATE_LOCATION", actorId,
-                after: new { entity.Code, entity.Name, UnitCode = unit.Code, entity.LocationType, entity.IsSharedFacility });
+                after: new { entity.Code, entity.Name, UnitCode = unit.Code, entity.LocationType, entity.IsSharedFacility, entity.CustodianUserId });
             await db.SaveChangesAsync(token);
         }, ct);
 
         return new LocationDto(
             entity.Id, entity.Code, entity.Name, unit.Id, unit.Name,
-            entity.ParentLocationId, parent?.Name, entity.LocationType, entity.IsSharedFacility, entity.IsActive);
+            entity.ParentLocationId, parent?.Name, entity.LocationType, entity.IsSharedFacility, entity.IsActive,
+            entity.CustodianUserId, custodian?.FullName);
     }
 
     public async Task<LocationDetailDto> GetLocationDetailAsync(Guid id, CancellationToken ct = default)
@@ -269,18 +282,21 @@ public class OrganizationService(IAppDbContext db, IAuditLogService audit)
         var loc = await db.Locations
             .Include(l => l.Unit)
             .Include(l => l.ParentLocation)
+            .Include(l => l.CustodianUser)
             .FirstOrDefaultAsync(l => l.Id == id, ct)
             ?? throw new DomainException("LOCATION_NOT_FOUND", "Không tìm thấy địa điểm/phòng.", 404);
 
         var childRooms = await db.Locations
             .Include(l => l.Unit)
             .Include(l => l.ParentLocation)
+            .Include(l => l.CustodianUser)
             .Where(l => l.ParentLocationId == id)
             .OrderBy(l => l.Code)
             .Select(l => new LocationDto(
                 l.Id, l.Code, l.Name, l.UnitId, l.Unit.Name,
                 l.ParentLocationId, l.ParentLocation != null ? l.ParentLocation.Name : null,
-                l.LocationType, l.IsSharedFacility, l.IsActive))
+                l.LocationType, l.IsSharedFacility, l.IsActive,
+                l.CustodianUserId, l.CustodianUser != null ? l.CustodianUser.FullName : null))
             .ToListAsync(ct);
 
         var assets = await db.Assets
@@ -290,7 +306,8 @@ public class OrganizationService(IAppDbContext db, IAuditLogService audit)
             .ToListAsync(ct);
 
         var dto = new LocationDto(loc.Id, loc.Code, loc.Name, loc.UnitId, loc.Unit.Name,
-            loc.ParentLocationId, loc.ParentLocation?.Name, loc.LocationType, loc.IsSharedFacility, loc.IsActive);
+            loc.ParentLocationId, loc.ParentLocation?.Name, loc.LocationType, loc.IsSharedFacility, loc.IsActive,
+            loc.CustodianUserId, loc.CustodianUser?.FullName);
 
         return new LocationDetailDto(dto, childRooms, assets);
     }
@@ -328,7 +345,16 @@ public class OrganizationService(IAppDbContext db, IAuditLogService audit)
             }
         }
 
-        var before = new { entity.Name, entity.UnitId, entity.ParentLocationId, entity.LocationType, entity.IsSharedFacility, entity.IsActive };
+        User? custodian = null;
+        if (request.CustodianUserId.HasValue)
+        {
+            custodian = await db.Users.FirstOrDefaultAsync(u => u.Id == request.CustodianUserId.Value, ct)
+                ?? throw new DomainException("USER_NOT_FOUND", "Không tìm thấy cán bộ/KTV phụ trách phòng.", 404);
+            if (!custodian.IsActive)
+                throw new DomainException("USER_INACTIVE", "Cán bộ/KTV phụ trách phòng đang bị khóa tài khoản.", 422);
+        }
+
+        var before = new { entity.Name, entity.UnitId, entity.ParentLocationId, entity.LocationType, entity.IsSharedFacility, entity.IsActive, entity.CustodianUserId };
 
         await db.ExecuteInTransactionAsync(async token =>
         {
@@ -338,17 +364,19 @@ public class OrganizationService(IAppDbContext db, IAuditLogService audit)
             entity.LocationType = request.LocationType;
             entity.IsSharedFacility = request.IsSharedFacility;
             entity.IsActive = request.IsActive;
+            entity.CustodianUserId = custodian?.Id;
             entity.UpdatedAt = DateTimeOffset.UtcNow;
 
             audit.StageLog("Location", entity.Id, "UPDATE_LOCATION", actorId,
                 before: before,
-                after: new { entity.Name, UnitCode = unit.Code, entity.ParentLocationId, entity.LocationType, entity.IsSharedFacility, entity.IsActive });
+                after: new { entity.Name, UnitCode = unit.Code, entity.ParentLocationId, entity.LocationType, entity.IsSharedFacility, entity.IsActive, entity.CustodianUserId });
             await db.SaveChangesAsync(token);
         }, ct);
 
         return new LocationDto(
             entity.Id, entity.Code, entity.Name, unit.Id, unit.Name,
-            entity.ParentLocationId, parent?.Name, entity.LocationType, entity.IsSharedFacility, entity.IsActive);
+            entity.ParentLocationId, parent?.Name, entity.LocationType, entity.IsSharedFacility, entity.IsActive,
+            entity.CustodianUserId, custodian?.FullName);
     }
 
     public async Task DeleteLocationAsync(Guid actorId, Guid id, CancellationToken ct = default)

@@ -69,7 +69,7 @@ export function AuditQrPage() {
   const isAdmin = hasRole('INFRA_IT_ADMIN');
   const canReconcile = hasRole('INFRA_IT_ADMIN', 'FINANCE_STAFF', 'RECTOR');
   const canCloseSession = hasRole('INFRA_IT_ADMIN', 'RECTOR');
-  const canScanAudit = hasRole('INFRA_IT_ADMIN', 'RECTOR', 'FINANCE_STAFF', 'LAB_COORD', 'UNIT_MANAGER', 'STAFF');
+  const canScanAudit = hasRole('INFRA_IT_ADMIN', 'FINANCE_STAFF', 'LAB_COORD', 'UNIT_MANAGER', 'ASSET_TECHNICIAN');
 
   const [sessions, setSessions] = useState<AuditSessionSummary[]>([]);
   const [active, setActive] = useState<AuditSessionDetail | null>(null);

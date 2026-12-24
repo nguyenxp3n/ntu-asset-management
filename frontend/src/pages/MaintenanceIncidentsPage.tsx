@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Eye, FileDown, Pencil, ShieldAlert, Trash2, Wrench } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ClipboardCheck, Eye, FileDown, Pencil, ShieldAlert, Trash2, UserCheck, Wrench } from 'lucide-react';
 import { api, extractApiError } from '../lib/api';
 import { INCIDENT_SEVERITY_VI, MAINTENANCE_TYPE_VI, WORKFLOW_STATUS_VI, viEnum } from '../lib/viLabels';
 import { useAuth } from '../context/AuthContext';
 import { QrScannerBox } from '../components/QrScannerBox';
 import { Modal } from '../components/DetailModal';
-import type { AssetItem } from '../types/api';
+import type { AssetItem, AssignableUserItem } from '../types/api';
 
 interface MaintenanceTicket {
   id: string;
@@ -25,6 +25,11 @@ interface MaintenanceTicket {
   ineffectiveRepairAlert: boolean;
   createdAt: string;
   completedAt?: string;
+  assignedTechnicianId?: string | null;
+  assignedTechnicianName?: string | null;
+  technicianReportNote?: string | null;
+  technicianSuggestsUnrepairable?: boolean;
+  technicianSubmittedAt?: string | null;
 }
 
 interface IncidentReport {
@@ -49,7 +54,7 @@ interface IncidentReport {
 const fmtVnd = (n: number) => `${new Intl.NumberFormat('vi-VN').format(n)} ₫`;
 
 export function MaintenanceIncidentsPage() {
-  const { hasRole } = useAuth();
+  const { user, hasRole } = useAuth();
   const isAdmin = hasRole('INFRA_IT_ADMIN');
   const canResolve = hasRole('INFRA_IT_ADMIN', 'FINANCE_STAFF', 'RECTOR');
   const canMutateOps = hasRole(
@@ -58,6 +63,7 @@ export function MaintenanceIncidentsPage() {
     'FINANCE_STAFF',
     'LAB_COORD',
     'UNIT_MANAGER',
+    'ASSET_TECHNICIAN',
     'STAFF',
     'GATE_SECURITY'
   );
@@ -66,6 +72,7 @@ export function MaintenanceIncidentsPage() {
   const [tickets, setTickets] = useState<MaintenanceTicket[]>([]);
   const [incidents, setIncidents] = useState<IncidentReport[]>([]);
   const [assets, setAssets] = useState<AssetItem[]>([]);
+  const [technicians, setTechnicians] = useState<AssignableUserItem[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -74,11 +81,17 @@ export function MaintenanceIncidentsPage() {
   const [mType, setMType] = useState('REPAIR_01_BTBDSC');
   const [mDesc, setMDesc] = useState('');
 
-  // Maintenance detail, edit & complete modal
+  // Maintenance detail, edit, assign, technician-submit & complete modal
   const [detailTicket, setDetailTicket] = useState<MaintenanceTicket | null>(null);
   const [editTicket, setEditTicket] = useState<MaintenanceTicket | null>(null);
   const [editMType, setEditMType] = useState('REPAIR_01_BTBDSC');
   const [editMDesc, setEditMDesc] = useState('');
+  const [assignModal, setAssignModal] = useState<{ ticket: MaintenanceTicket; mode: 'accept' | 'assign' } | null>(null);
+  const [assignTechId, setAssignTechId] = useState('');
+  const [techSubmitModal, setTechSubmitModal] = useState<MaintenanceTicket | null>(null);
+  const [techNote, setTechNote] = useState('');
+  const [techRecovery, setTechRecovery] = useState(false);
+  const [techUnrepairable, setTechUnrepairable] = useState(false);
   const [completeTicketModal, setCompleteTicketModal] = useState<MaintenanceTicket | null>(null);
   const [completeCost, setCompleteCost] = useState('0');
   const [completeNote, setCompleteNote] = useState('');
@@ -124,12 +137,14 @@ export function MaintenanceIncidentsPage() {
       api.get<MaintenanceTicket[]>('/maintenance-tickets'),
       api.get<IncidentReport[]>('/incidents'),
       api.get<AssetItem[]>('/assets'),
+      isAdmin ? api.get<AssignableUserItem[]>('/maintenance-tickets/technicians') : Promise.resolve({ data: [] as AssignableUserItem[] }),
     ])
-      .then(([tRes, iRes, aRes]) => {
+      .then(([tRes, iRes, aRes, techRes]) => {
         if (!active) return;
         setTickets(tRes.data);
         setIncidents(iRes.data);
         setAssets(aRes.data);
+        if (isAdmin) setTechnicians(techRes.data);
         if (aRes.data.length > 0) setMAssetId(aRes.data[0].id);
       })
       .catch((err) => {
@@ -138,7 +153,7 @@ export function MaintenanceIncidentsPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [isAdmin]);
 
   const handleCreateTicket = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -188,12 +203,59 @@ export function MaintenanceIncidentsPage() {
     }
   };
 
-  const handleAcceptTicket = async (id: string) => {
+  const openAssignModal = (ticket: MaintenanceTicket, mode: 'accept' | 'assign') => {
+    setAssignModal({ ticket, mode });
+    setAssignTechId(ticket.assignedTechnicianId ?? technicians[0]?.userId ?? '');
+  };
+
+  const handleConfirmAcceptOrAssign = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!assignModal) return;
     setError(null);
     setNotice(null);
     try {
-      await api.post(`/maintenance-tickets/${id}/accept`);
-      setNotice('Đã tiếp nhận phiếu bảo trì / sửa chữa.');
+      if (assignModal.mode === 'accept') {
+        await api.post(`/maintenance-tickets/${assignModal.ticket.id}/accept`, {
+          assignedTechnicianId: assignTechId || null,
+        });
+        setNotice(`Đã tiếp nhận phiếu ${assignModal.ticket.formCode}${assignTechId ? ' & phân công kỹ thuật viên' : ''}.`);
+      } else {
+        if (!assignTechId) {
+          setError('Vui lòng chọn kỹ thuật viên để phân công.');
+          return;
+        }
+        await api.post(`/maintenance-tickets/${assignModal.ticket.id}/assign`, {
+          assignedTechnicianId: assignTechId,
+        });
+        setNotice(`Đã phân công kỹ thuật viên xử lý phiếu ${assignModal.ticket.formCode}.`);
+      }
+      setAssignModal(null);
+      await loadData();
+    } catch (err) {
+      setError(extractApiError(err));
+    }
+  };
+
+  const openTechSubmitModal = (t: MaintenanceTicket) => {
+    setTechSubmitModal(t);
+    setTechNote(t.technicianReportNote ?? '');
+    setTechRecovery(t.isRecoveryInitiative);
+    setTechUnrepairable(Boolean(t.technicianSuggestsUnrepairable));
+  };
+
+  const handleTechSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!techSubmitModal) return;
+    setError(null);
+    setNotice(null);
+    try {
+      await api.post(`/maintenance-tickets/${techSubmitModal.id}/technician-submit`, {
+        technicianReportNote: techNote.trim(),
+        isRecoveryInitiative: techRecovery,
+        suggestsUnrepairable: techUnrepairable,
+      });
+      setTechSubmitModal(null);
+      setNotice(`Đã gửi báo cáo kỹ thuật cho phiếu ${techSubmitModal.formCode} — chờ Phòng HT&CNTT nghiệm thu.`);
       await loadData();
     } catch (err) {
       setError(extractApiError(err));
@@ -203,9 +265,9 @@ export function MaintenanceIncidentsPage() {
   const openCompleteTicketModal = (t: MaintenanceTicket) => {
     setCompleteTicketModal(t);
     setCompleteCost('0');
-    setCompleteNote('Đã nghiệm thu hoàn tất sửa chữa');
-    setCompleteRecovery(false);
-    setCompleteUnrepairable(false);
+    setCompleteNote(t.technicianReportNote ? `Nghiệm thu theo báo cáo KTV: ${t.technicianReportNote}` : 'Đã nghiệm thu hoàn tất sửa chữa');
+    setCompleteRecovery(t.isRecoveryInitiative);
+    setCompleteUnrepairable(Boolean(t.technicianSuggestsUnrepairable));
   };
 
   const handleCompleteTicket = async (e: React.FormEvent) => {
@@ -403,6 +465,16 @@ export function MaintenanceIncidentsPage() {
                         {t.ineffectiveRepairAlert && <span className="inline-flex items-center whitespace-nowrap shrink-0 gap-0.5 px-2 py-0.5 text-[10px] font-bold bg-rose-100 text-rose-700 rounded-full"><AlertTriangle className="w-3 h-3 shrink-0" /> SỬA KHÔNG HIỆU QUẢ</span>}
                       </div>
                       <div className="text-xs text-slate-500 mt-0.5">{t.issueDescription}</div>
+                      {t.assignedTechnicianName && (
+                        <div className="text-[11px] text-teal-700 mt-1 flex items-center gap-1.5 flex-wrap">
+                          <span>KTV phụ trách: <strong>{t.assignedTechnicianName}</strong></span>
+                          {t.technicianSubmittedAt && (
+                            <span className="inline-flex items-center px-2 py-0.5 text-[10px] font-bold bg-emerald-100 text-emerald-800 rounded-full">
+                              KTV ĐÃ BÁO CÁO
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-right font-mono text-xs font-semibold whitespace-nowrap tabular-nums">{fmtVnd(t.actualCost)}</td>
                     <td className="px-4 py-3 whitespace-nowrap"><span className="inline-flex items-center whitespace-nowrap px-2.5 py-0.5 text-[11px] font-semibold bg-blue-50 text-[#0B3D91] border border-blue-200 rounded-full">{viEnum(t.status, WORKFLOW_STATUS_VI)}</span></td>
@@ -416,7 +488,17 @@ export function MaintenanceIncidentsPage() {
                           </>
                         )}
                         {isAdmin && t.status === 'PENDING_REVIEW' && (
-                          <button onClick={() => void handleAcceptTicket(t.id)} className="px-2.5 py-1 text-xs font-semibold bg-amber-600 text-white rounded-lg cursor-pointer">Tiếp nhận</button>
+                          <button onClick={() => openAssignModal(t, 'accept')} className="px-2.5 py-1 text-xs font-semibold bg-amber-600 text-white rounded-lg cursor-pointer">Tiếp nhận</button>
+                        )}
+                        {isAdmin && t.status === 'APPROVED' && (
+                          <button onClick={() => openAssignModal(t, 'assign')} title="Phân công / đổi KTV" className="px-2 py-1 text-xs font-semibold bg-teal-50 text-teal-800 border border-teal-200 rounded-lg inline-flex items-center gap-1 cursor-pointer">
+                            <UserCheck className="w-3.5 h-3.5" /> KTV
+                          </button>
+                        )}
+                        {t.status === 'APPROVED' && (isAdmin || (user?.id && t.assignedTechnicianId === user.id)) && (
+                          <button onClick={() => openTechSubmitModal(t)} className="px-2.5 py-1 text-xs font-semibold bg-teal-600 text-white rounded-lg inline-flex items-center gap-1 cursor-pointer">
+                            <ClipboardCheck className="w-3.5 h-3.5" /> Báo cáo KTV
+                          </button>
                         )}
                         {isAdmin && t.status === 'APPROVED' && (
                           <button onClick={() => openCompleteTicketModal(t)} className="px-2.5 py-1 text-xs font-semibold bg-emerald-600 text-white rounded-lg cursor-pointer">Nghiệm thu</button>
@@ -520,11 +602,90 @@ export function MaintenanceIncidentsPage() {
             <div><span className="text-slate-500">Người đề xuất:</span><div className="mt-0.5">{detailTicket.reportedByName}</div></div>
             <div><span className="text-slate-500">Chi phí thực tế:</span><div className="font-mono font-bold mt-0.5">{fmtVnd(detailTicket.actualCost)}</div></div>
             <div><span className="text-slate-500">Ngày lập:</span><div className="mt-0.5">{new Date(detailTicket.createdAt).toLocaleString('vi-VN')}</div></div>
+            <div className="col-span-2"><span className="text-slate-500">Kỹ thuật viên được phân công:</span><div className="font-semibold text-teal-700 mt-0.5">{detailTicket.assignedTechnicianName ?? 'Chưa phân công'}</div></div>
           </div>
           <div className="text-xs space-y-1.5">
             <div><strong>Mô tả hư hỏng / đề xuất:</strong> {detailTicket.issueDescription}</div>
-            {detailTicket.resolutionNote && <div><strong>Kết quả nghiệm thu:</strong> {detailTicket.resolutionNote}</div>}
+            {detailTicket.technicianReportNote && (
+              <div className="p-2.5 rounded-lg bg-teal-50 border border-teal-200 text-teal-900">
+                <strong>Báo cáo kỹ thuật từ KTV:</strong> {detailTicket.technicianReportNote}
+                {detailTicket.technicianSuggestsUnrepairable && <span className="ml-1 font-bold text-rose-700">(Đề xuất không sửa được / chuyển thanh lý)</span>}
+              </div>
+            )}
+            {detailTicket.resolutionNote && <div><strong>Kết quả nghiệm thu (HT&CNTT):</strong> {detailTicket.resolutionNote}</div>}
           </div>
+        </Modal>
+      )}
+
+      {assignModal && (
+        <Modal
+          title={assignModal.mode === 'accept' ? `Tiếp nhận & Phân công KTV: ${assignModal.ticket.formCode}` : `Phân công KTV xử lý: ${assignModal.ticket.formCode}`}
+          subtitle={`${assignModal.ticket.assetCode} — ${assignModal.ticket.assetName}`}
+          onClose={() => setAssignModal(null)}
+        >
+          <form onSubmit={handleConfirmAcceptOrAssign} className="space-y-3 text-sm">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Chọn Kỹ thuật viên trực tiếp thực hiện {assignModal.mode === 'assign' ? '*' : '(có thể phân công ngay hoặc sau)'}
+              </label>
+              <select
+                value={assignTechId}
+                onChange={(e) => setAssignTechId(e.target.value)}
+                required={assignModal.mode === 'assign'}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+              >
+                {assignModal.mode === 'accept' && <option value="">-- Chưa phân công ngay --</option>}
+                {technicians.map((u) => (
+                  <option key={u.userId} value={u.userId}>{u.employeeCode} — {u.fullName} ({u.unitName})</option>
+                ))}
+              </select>
+            </div>
+            <div className="flex justify-end gap-2 pt-3 border-t">
+              <button type="button" onClick={() => setAssignModal(null)} className="px-4 py-2 text-xs font-semibold bg-slate-100 rounded-lg cursor-pointer">Hủy</button>
+              <button type="submit" className="px-4 py-2 text-xs font-semibold bg-[#0B3D91] text-white rounded-lg cursor-pointer">
+                {assignModal.mode === 'accept' ? 'Xác nhận tiếp nhận' : 'Lưu phân công KTV'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {techSubmitModal && (
+        <Modal
+          title={`Báo cáo kết quả kỹ thuật (KTV): ${techSubmitModal.formCode}`}
+          subtitle={`${techSubmitModal.assetCode} — ${techSubmitModal.assetName}`}
+          onClose={() => setTechSubmitModal(null)}
+        >
+          <form onSubmit={handleTechSubmit} className="space-y-3 text-sm">
+            <div className="p-2.5 rounded-lg bg-blue-50 text-xs text-[#0B3D91]">
+              Sau khi KTV gửi báo cáo kỹ thuật, Phòng HT&amp;CNTT sẽ kiểm tra nghiệm thu, chốt chi phí thực tế và đóng phiếu (SoD).
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Kết quả kiểm tra / khắc phục kỹ thuật *</label>
+              <textarea
+                required
+                rows={3}
+                value={techNote}
+                onChange={(e) => setTechNote(e.target.value)}
+                placeholder="Ghi rõ linh kiện đã thay thế, tình trạng sau sửa chữa..."
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div className="space-y-2 p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" checked={techRecovery} onChange={(e) => setTechRecovery(e.target.checked)} />
+                <span>Đề xuất ghi nhận Sáng kiến phục hồi thiết bị (Điều 36.1)</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" checked={techUnrepairable} onChange={(e) => setTechUnrepairable(e.target.checked)} />
+                <span>Kiến nghị không thể sửa chữa (đề xuất HT&amp;CNTT xem xét thanh lý)</span>
+              </label>
+            </div>
+            <div className="flex justify-end gap-2 pt-3 border-t">
+              <button type="button" onClick={() => setTechSubmitModal(null)} className="px-4 py-2 text-xs font-semibold bg-slate-100 rounded-lg cursor-pointer">Hủy</button>
+              <button type="submit" className="px-4 py-2 text-xs font-semibold bg-teal-600 hover:bg-teal-700 text-white rounded-lg cursor-pointer">Gửi báo cáo kỹ thuật</button>
+            </div>
+          </form>
         </Modal>
       )}
 
@@ -600,6 +761,15 @@ export function MaintenanceIncidentsPage() {
           onClose={() => setCompleteTicketModal(null)}
         >
           <form onSubmit={handleCompleteTicket} className="space-y-3 text-sm">
+            {completeTicketModal.technicianReportNote && (
+              <div className="p-3 rounded-lg bg-teal-50 border border-teal-200 text-xs text-teal-900 space-y-1">
+                <div className="font-bold">Báo cáo kỹ thuật từ KTV ({completeTicketModal.assignedTechnicianName ?? 'KTV'}):</div>
+                <div>{completeTicketModal.technicianReportNote}</div>
+                {completeTicketModal.technicianSuggestsUnrepairable && (
+                  <div className="font-semibold text-rose-700">⚠ KTV kiến nghị thiết bị không sửa được (đề xuất thanh lý).</div>
+                )}
+              </div>
+            )}
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Chi phí sửa chữa thực tế (VNĐ) *</label>
               <input

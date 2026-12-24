@@ -20,33 +20,48 @@ public class LifecycleController(AssetLifecycleService lifecycle) : ControllerBa
             || roles.Contains(SystemRole.FINANCE_STAFF);
     }
 
+    private bool CanReadAllLifecycle()
+    {
+        var roles = User.GetRoles();
+        return IsGlobalLifecycleActor() || roles.Contains(SystemRole.AUDITOR);
+    }
+
+    private bool CanCreateInterUnitTransfer()
+    {
+        var roles = User.GetRoles();
+        return IsGlobalLifecycleActor() || roles.Contains(SystemRole.UNIT_MANAGER);
+    }
+
+    private Guid? GetReadRestrictUnitId() => CanReadAllLifecycle() ? null : User.GetUnitId();
+
     // === WF-04A/B: Điều chuyển ===
     [HttpGet("transfers")]
     public async Task<ActionResult<List<TransferRequestDto>>> ListTransfers(CancellationToken ct)
-        => Ok(await lifecycle.ListTransfersAsync(ct));
+        => Ok(await lifecycle.ListTransfersAsync(GetReadRestrictUnitId(), IsGlobalLifecycleActor(), ct));
 
     [HttpGet("transfers/{id:guid}")]
     public async Task<ActionResult<TransferRequestDto>> GetTransfer(Guid id, CancellationToken ct)
-        => Ok(await lifecycle.GetTransferDetailAsync(id, ct));
+        => Ok(await lifecycle.GetTransferDetailAsync(id, GetReadRestrictUnitId(), IsGlobalLifecycleActor(), ct));
 
     [HttpPost("transfers")]
-    [Authorize(Policy = PolicyNames.UnitManagerOrAdmin)]
+    [Authorize(Policy = PolicyNames.UnitAssetOperator)]
     public async Task<ActionResult<TransferRequestDto>> CreateTransfer([FromBody] CreateTransferRequest req, CancellationToken ct)
     {
-        var created = await lifecycle.CreateTransferAsync(User.GetUserId(), User.GetUnitId(), IsGlobalLifecycleActor(), req, ct);
+        var created = await lifecycle.CreateTransferAsync(
+            User.GetUserId(), User.GetUnitId(), IsGlobalLifecycleActor(), req, CanCreateInterUnitTransfer(), IsGlobalLifecycleActor(), ct);
         return Created("", created);
     }
 
     [HttpPut("transfers/{id:guid}")]
-    [Authorize(Policy = PolicyNames.UnitManagerOrAdmin)]
+    [Authorize(Policy = PolicyNames.UnitAssetOperator)]
     public async Task<ActionResult<TransferRequestDto>> UpdateTransfer(Guid id, [FromBody] UpdateTransferRequest req, CancellationToken ct)
-        => Ok(await lifecycle.UpdateTransferAsync(User.GetUserId(), User.GetUnitId(), IsGlobalLifecycleActor(), id, req, ct));
+        => Ok(await lifecycle.UpdateTransferAsync(User.GetUserId(), User.GetUnitId(), IsGlobalLifecycleActor(), id, req, CanCreateInterUnitTransfer(), IsGlobalLifecycleActor(), ct));
 
     [HttpDelete("transfers/{id:guid}")]
-    [Authorize(Policy = PolicyNames.UnitManagerOrAdmin)]
+    [Authorize(Policy = PolicyNames.UnitAssetOperator)]
     public async Task<IActionResult> DeleteTransfer(Guid id, CancellationToken ct)
     {
-        await lifecycle.DeleteTransferAsync(User.GetUserId(), User.GetUnitId(), IsGlobalLifecycleActor(), id, ct);
+        await lifecycle.DeleteTransferAsync(User.GetUserId(), User.GetUnitId(), IsGlobalLifecycleActor(), id, CanCreateInterUnitTransfer(), IsGlobalLifecycleActor(), ct);
         return NoContent();
     }
 
@@ -63,22 +78,22 @@ public class LifecycleController(AssetLifecycleService lifecycle) : ControllerBa
         => Ok(await lifecycle.ConfirmInterUnitHandoverAsync(User.GetUserId(), id, ct));
 
     [HttpPost("transfers/bulk-minute")]
-    [Authorize(Policy = PolicyNames.UnitManagerOrAdmin)]
+    [Authorize(Policy = PolicyNames.UnitAssetOperator)]
     public async Task<ActionResult<TransferRequestDto>> CreateBulkMinute([FromBody] CreateBulkTransferMinuteRequest req, CancellationToken ct)
     {
-        var created = await lifecycle.CreateBulkTransferMinuteAsync(User.GetUserId(), User.GetUnitId(), IsGlobalLifecycleActor(), req, ct);
+        var created = await lifecycle.CreateBulkTransferMinuteAsync(User.GetUserId(), User.GetUnitId(), IsGlobalLifecycleActor(), req, IsGlobalLifecycleActor(), ct);
         return Created("", created);
     }
 
     [HttpPost("transfers/{id:guid}/items")]
-    [Authorize(Policy = PolicyNames.UnitManagerOrAdmin)]
+    [Authorize(Policy = PolicyNames.UnitAssetOperator)]
     public async Task<ActionResult<TransferRequestDto>> AddMinuteItems(Guid id, [FromBody] AddTransferMinuteItemsRequest req, CancellationToken ct)
-        => Ok(await lifecycle.AddMinuteItemsAsync(User.GetUserId(), User.GetUnitId(), IsGlobalLifecycleActor(), id, req, ct));
+        => Ok(await lifecycle.AddMinuteItemsAsync(User.GetUserId(), User.GetUnitId(), IsGlobalLifecycleActor(), id, req, IsGlobalLifecycleActor(), ct));
 
     [HttpDelete("transfers/{id:guid}/items/{itemId:guid}")]
-    [Authorize(Policy = PolicyNames.UnitManagerOrAdmin)]
+    [Authorize(Policy = PolicyNames.UnitAssetOperator)]
     public async Task<ActionResult<TransferRequestDto>> RemoveMinuteItem(Guid id, Guid itemId, CancellationToken ct)
-        => Ok(await lifecycle.RemoveMinuteItemAsync(User.GetUserId(), User.GetUnitId(), IsGlobalLifecycleActor(), id, itemId, ct));
+        => Ok(await lifecycle.RemoveMinuteItemAsync(User.GetUserId(), User.GetUnitId(), IsGlobalLifecycleActor(), id, itemId, CanCreateInterUnitTransfer(), IsGlobalLifecycleActor(), ct));
 
     [HttpPost("transfers/{id:guid}/lock")]
     [Authorize(Policy = PolicyNames.UnitManagerOrAdmin)]
@@ -101,7 +116,7 @@ public class LifecycleController(AssetLifecycleService lifecycle) : ControllerBa
     }
 
     [HttpPost("transfers/{id:guid}/signed-minute")]
-    [Authorize(Policy = PolicyNames.UnitManagerOrAdmin)]
+    [Authorize(Policy = PolicyNames.UnitAssetOperator)]
     [RequestSizeLimit(10 * 1024 * 1024)]
     [Consumes("multipart/form-data")]
     public async Task<ActionResult<TransferRequestDto>> UploadSignedMinute(Guid id, IFormFile file, CancellationToken ct)
@@ -132,7 +147,7 @@ public class LifecycleController(AssetLifecycleService lifecycle) : ControllerBa
 
         try
         {
-            return Ok(await lifecycle.AttachSignedMinuteAsync(User.GetUserId(), User.GetUnitId(), IsGlobalLifecycleActor(), id, Path.GetFileName(file.FileName), fullPath, ct));
+            return Ok(await lifecycle.AttachSignedMinuteAsync(User.GetUserId(), User.GetUnitId(), IsGlobalLifecycleActor(), id, Path.GetFileName(file.FileName), fullPath, CanCreateInterUnitTransfer(), IsGlobalLifecycleActor(), ct));
         }
         catch
         {
@@ -157,7 +172,7 @@ public class LifecycleController(AssetLifecycleService lifecycle) : ControllerBa
     [HttpGet("transfers/{id:guid}/signed-minute")]
     public async Task<IActionResult> DownloadSignedMinute(Guid id, CancellationToken ct)
     {
-        var (fileName, filePath) = await lifecycle.GetSignedMinuteFileAsync(User.GetUnitId(), IsGlobalLifecycleActor(), id, ct);
+        var (fileName, filePath) = await lifecycle.GetSignedMinuteFileAsync(User.GetUnitId(), CanReadAllLifecycle(), IsGlobalLifecycleActor(), id, ct);
         var ext = Path.GetExtension(fileName).ToLowerInvariant();
         var mime = ext switch
         {
@@ -170,18 +185,18 @@ public class LifecycleController(AssetLifecycleService lifecycle) : ControllerBa
     }
 
     [HttpDelete("transfers/{id:guid}/signed-minute")]
-    [Authorize(Policy = PolicyNames.UnitManagerOrAdmin)]
+    [Authorize(Policy = PolicyNames.UnitAssetOperator)]
     public async Task<ActionResult<TransferRequestDto>> DeleteSignedMinute(Guid id, CancellationToken ct)
-        => Ok(await lifecycle.RemoveSignedMinuteAsync(User.GetUserId(), User.GetUnitId(), IsGlobalLifecycleActor(), id, ct));
+        => Ok(await lifecycle.RemoveSignedMinuteAsync(User.GetUserId(), User.GetUnitId(), IsGlobalLifecycleActor(), id, CanCreateInterUnitTransfer(), IsGlobalLifecycleActor(), ct));
 
     // === WF-06: Thanh lý / Bán / Tiêu hủy ===
     [HttpGet("disposals")]
     public async Task<ActionResult<List<DisposalRequestDto>>> ListDisposals(CancellationToken ct)
-        => Ok(await lifecycle.ListDisposalsAsync(ct));
+        => Ok(await lifecycle.ListDisposalsAsync(GetReadRestrictUnitId(), IsGlobalLifecycleActor(), ct));
 
     [HttpGet("disposals/{id:guid}")]
     public async Task<ActionResult<DisposalRequestDto>> GetDisposal(Guid id, CancellationToken ct)
-        => Ok(await lifecycle.GetDisposalDetailAsync(id, ct));
+        => Ok(await lifecycle.GetDisposalDetailAsync(id, GetReadRestrictUnitId(), IsGlobalLifecycleActor(), ct));
 
     [HttpPost("disposals")]
     [Authorize(Policy = PolicyNames.UnitManagerOrAdmin)]
@@ -222,11 +237,11 @@ public class LifecycleController(AssetLifecycleService lifecycle) : ControllerBa
     // === WF-01: Kế hoạch Mua sắm / Bảo trì hằng năm ===
     [HttpGet("procurement-plans")]
     public async Task<ActionResult<List<ProcurementPlanDto>>> ListPlans(CancellationToken ct)
-        => Ok(await lifecycle.ListProcurementPlansAsync(ct));
+        => Ok(await lifecycle.ListProcurementPlansAsync(GetReadRestrictUnitId(), ct));
 
     [HttpGet("procurement-plans/{id:guid}")]
     public async Task<ActionResult<ProcurementPlanDto>> GetPlan(Guid id, CancellationToken ct)
-        => Ok(await lifecycle.GetProcurementPlanDetailAsync(id, ct));
+        => Ok(await lifecycle.GetProcurementPlanDetailAsync(id, GetReadRestrictUnitId(), ct));
 
     [HttpPost("procurement-plans")]
     [Authorize(Policy = PolicyNames.UnitManagerOrAdmin)]

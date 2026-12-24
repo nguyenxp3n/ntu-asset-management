@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using NtuAsset.Api.Security;
 using NtuAsset.Application.DTOs;
 using NtuAsset.Application.Interfaces;
@@ -29,6 +30,7 @@ public class PublicDisclosureController(
 
     [HttpGet("public-disclosure/{formCode}/export/excel")]
     [AllowAnonymous]
+    [EnableRateLimiting("PublicExport")]
     public async Task<IActionResult> ExportExcel(
         string formCode, [FromQuery] int year = 2026, [FromQuery] Guid? unitId = null, CancellationToken ct = default)
     {
@@ -40,6 +42,7 @@ public class PublicDisclosureController(
 
     [HttpGet("public-disclosure/{formCode}/export/pdf")]
     [AllowAnonymous]
+    [EnableRateLimiting("PublicExport")]
     public async Task<IActionResult> ExportPdf(
         string formCode, [FromQuery] int year = 2026, [FromQuery] Guid? unitId = null, CancellationToken ct = default)
     {

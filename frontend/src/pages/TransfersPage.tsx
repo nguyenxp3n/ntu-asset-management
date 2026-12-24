@@ -34,7 +34,8 @@ import {
 export function TransfersPage() {
   const { user, hasRole } = useAuth();
   const isAdmin = hasRole('INFRA_IT_ADMIN');
-  const canCreate = hasRole('INFRA_IT_ADMIN', 'UNIT_MANAGER', 'FINANCE_STAFF', 'RECTOR');
+  const canLockOrInterUnit = hasRole('INFRA_IT_ADMIN', 'UNIT_MANAGER', 'FINANCE_STAFF', 'RECTOR');
+  const canCreate = hasRole('INFRA_IT_ADMIN', 'UNIT_MANAGER', 'FINANCE_STAFF', 'RECTOR', 'ASSET_TECHNICIAN');
   const canRestructure = hasRole('INFRA_IT_ADMIN', 'RECTOR');
   const canApproveTransfer =
     hasRole('RECTOR') ||
@@ -49,9 +50,9 @@ export function TransfersPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  // Single inter-unit transfer create form
+  // Single transfer create form (KTV defaults to INTRA_UNIT only)
   const [assetId, setAssetId] = useState('');
-  const [scope, setScope] = useState<'INTRA_UNIT' | 'INTER_UNIT'>('INTER_UNIT');
+  const [scope, setScope] = useState<'INTRA_UNIT' | 'INTER_UNIT'>(canLockOrInterUnit ? 'INTER_UNIT' : 'INTRA_UNIT');
   const [toUnitId, setToUnitId] = useState('');
   const [toLocationId, setToLocationId] = useState('');
   const [reason, setReason] = useState('');
@@ -486,7 +487,7 @@ export function TransfersPage() {
                   ))}
                 </select>
                 <select value={scope} onChange={(e) => setScope(e.target.value as 'INTRA_UNIT' | 'INTER_UNIT')} className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white">
-                  <option value="INTER_UNIT">Liên đơn vị (Hiệu trưởng duyệt)</option>
+                  {canLockOrInterUnit && <option value="INTER_UNIT">Liên đơn vị (Hiệu trưởng duyệt)</option>}
                   <option value="INTRA_UNIT">Nội bộ đơn vị</option>
                 </select>
                 <select
@@ -581,12 +582,12 @@ export function TransfersPage() {
                           <button onClick={() => void openDetail(t.id)} title="Xem danh sách TS & biên bản ký" className="p-1.5 text-slate-600 hover:text-[#0B3D91] hover:bg-blue-50 rounded-lg cursor-pointer">
                             <Eye className="w-4 h-4" />
                           </button>
-                          {canCreate && (
+                          {canLockOrInterUnit && (
                             <button onClick={() => void handleToggleLock(t)} title={t.isLocked ? 'Mở khóa cập nhật' : 'Khóa cập nhật biên bản'} className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer">
                               {t.isLocked ? <Unlock className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
                             </button>
                           )}
-                          {t.status === 'PENDING_APPROVAL' && !t.isLocked && canCreate && (
+                          {t.status === 'PENDING_APPROVAL' && !t.isLocked && (t.scope === 'INTRA_UNIT' ? canCreate : canLockOrInterUnit) && (
                             <>
                               <button onClick={() => openEdit(t)} title="Sửa phiếu" className="p-1.5 text-slate-600 hover:text-amber-700 hover:bg-amber-50 rounded-lg cursor-pointer">
                                 <Pencil className="w-4 h-4" />

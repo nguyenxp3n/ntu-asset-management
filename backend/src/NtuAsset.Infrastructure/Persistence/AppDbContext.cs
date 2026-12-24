@@ -159,8 +159,10 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             e.Property(x => x.Name).HasMaxLength(255).IsRequired();
             e.Property(x => x.LocationType).HasConversion<string>().HasMaxLength(30).IsRequired();
             e.HasIndex(x => x.Code).IsUnique();
+            e.HasIndex(x => x.CustodianUserId);
             e.HasOne(x => x.Unit).WithMany(x => x.Locations).HasForeignKey(x => x.UnitId).OnDelete(DeleteBehavior.Restrict);
             e.HasOne(x => x.ParentLocation).WithMany(x => x.ChildLocations).HasForeignKey(x => x.ParentLocationId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne(x => x.CustodianUser).WithMany().HasForeignKey(x => x.CustodianUserId).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<User>(e =>
@@ -301,6 +303,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             e.HasIndex(x => x.AssetCode).IsUnique();
             e.HasIndex(x => x.QrCode).IsUnique();
             e.HasIndex(x => new { x.ManagingUnitId, x.Status });
+            e.HasIndex(x => x.OperatorUserId);
             if (isPostgres)
             {
                 e.HasIndex(x => x.CustomSpecsJson).HasMethod("gin");
@@ -312,6 +315,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             e.HasOne(x => x.HomeLocation).WithMany().HasForeignKey(x => x.HomeLocationId).OnDelete(DeleteBehavior.Restrict);
             e.HasOne(x => x.CurrentLocation).WithMany().HasForeignKey(x => x.CurrentLocationId).OnDelete(DeleteBehavior.Restrict);
             e.HasOne(x => x.AssignedUser).WithMany().HasForeignKey(x => x.AssignedUserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne(x => x.OperatorUser).WithMany().HasForeignKey(x => x.OperatorUserId).OnDelete(DeleteBehavior.Restrict);
             e.HasOne(x => x.QuotaStandard).WithMany().HasForeignKey(x => x.QuotaStandardId).OnDelete(DeleteBehavior.SetNull);
             e.HasOne(x => x.ReplacesAsset).WithMany().HasForeignKey(x => x.ReplacesAssetId).OnDelete(DeleteBehavior.Restrict);
         });
@@ -457,9 +461,12 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             e.Property(x => x.MaintenanceType).HasConversion<string>().HasMaxLength(40).IsRequired();
             e.Property(x => x.Status).HasConversion<string>().HasMaxLength(40).IsRequired();
             e.Property(x => x.ActualCost).HasPrecision(18, 2);
+            e.Property(x => x.TechnicianReportNote).HasMaxLength(2000);
             e.HasIndex(x => x.FormCode).IsUnique();
+            e.HasIndex(x => x.AssignedTechnicianId);
             e.HasOne(x => x.Asset).WithMany().HasForeignKey(x => x.AssetId).OnDelete(DeleteBehavior.Restrict);
             e.HasOne(x => x.ReportedBy).WithMany().HasForeignKey(x => x.ReportedById).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne(x => x.AssignedTechnician).WithMany().HasForeignKey(x => x.AssignedTechnicianId).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<IncidentReport>(e =>

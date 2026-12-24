@@ -97,8 +97,14 @@ public static class NtuSeedData
         var security = MakeUser("BV001", "Cán bộ Kiểm soát An ninh (VP Trường)", "baove.vpt@ntu.edu.vn", vpt.Id, [SystemRole.GATE_SECURITY]);
         var auditor = MakeUser("TT001", "Trưởng Tổ kiểm tra nội bộ 2026", "thanhtra.nd@ntu.edu.vn", bgh.Id, [SystemRole.AUDITOR],
             validFrom: now.AddDays(-7), validTo: now.AddDays(60));
+        var ktvCntt = MakeUser("KTV_CNTT", "KS. Trần Minh Khôi (KTV Phòng Lab G8 — Khoa CNTT)", "khoi.tm@ntu.edu.vn", kCntt.Id, [SystemRole.ASSET_TECHNICIAN]);
+        var ktvHt = MakeUser("KTV_HT01", "KS. Lê Quốc Bảo (KTV Bảo trì — Phòng HT&CNTT)", "bao.lq@ntu.edu.vn", htcntt.Id, [SystemRole.ASSET_TECHNICIAN]);
 
-        db.UsersSet.AddRange(admin, rector, viceRector, finance, unitMgr, staff, labCoord, security, auditor);
+        labAi.CustodianUserId = ktvCntt.Id;
+        labNet.CustodianUserId = ktvCntt.Id;
+        ht1.CustodianUserId = ktvHt.Id;
+
+        db.UsersSet.AddRange(admin, rector, viceRector, finance, unitMgr, staff, labCoord, security, auditor, ktvCntt, ktvHt);
 
         // 4. Cấu hình hệ thống mặc định (JSONB - thay bảng settings 160+ cột của Snipe-IT)
         db.SystemSettingsSet.AddRange(

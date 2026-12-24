@@ -32,6 +32,7 @@ import {
   type AssetItem,
   type AssetModel,
   type AssetStatus,
+  type AssignableUserItem,
   type BulkImportAssetsResult,
   type CreateAssetBatchResult,
   type FundingSource,
@@ -48,7 +49,7 @@ export function AssetsPage() {
   const isAdmin = hasRole('INFRA_IT_ADMIN');
   const canRevalue = hasRole('FINANCE_STAFF', 'INFRA_IT_ADMIN', 'RECTOR');
   const canReclaim = hasRole('INFRA_IT_ADMIN', 'RECTOR');
-  const canManageDocuments = hasRole('INFRA_IT_ADMIN', 'UNIT_MANAGER', 'FINANCE_STAFF', 'RECTOR');
+  const canManageDocuments = hasRole('INFRA_IT_ADMIN', 'UNIT_MANAGER', 'FINANCE_STAFF', 'RECTOR', 'ASSET_TECHNICIAN');
 
   const [viewMode, setViewMode] = useState<'batch' | 'code'>('code');
   const [assets, setAssets] = useState<AssetItem[]>([]);
@@ -57,6 +58,7 @@ export function AssetsPage() {
   const [categories, setCategories] = useState<AssetCategory[]>([]);
   const [units, setUnits] = useState<OrganizationUnit[]>([]);
   const [locations, setLocations] = useState<LocationItem[]>([]);
+  const [assignableUsers, setAssignableUsers] = useState<AssignableUserItem[]>([]);
   const [availableVouchers, setAvailableVouchers] = useState<string[]>([]);
   const [availableYears, setAvailableYears] = useState<number[]>([]);
   const [totalCount, setTotalCount] = useState(0);
@@ -72,6 +74,7 @@ export function AssetsPage() {
   const [filterAssetClass, setFilterAssetClass] = useState('');
   const [filterCategory, setFilterCategory] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
+  const [onlyMyCustody, setOnlyMyCustody] = useState(false);
   const [sortBy, setSortBy] = useState('name');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [page, setPage] = useState(1);
@@ -115,6 +118,7 @@ export function AssetsPage() {
   const [allocAsset, setAllocAsset] = useState<AssetItem | null>(null);
   const [allocUnitId, setAllocUnitId] = useState('');
   const [allocLocId, setAllocLocId] = useState('');
+  const [allocOperatorId, setAllocOperatorId] = useState('');
   const [allocDocRef, setAllocDocRef] = useState('BBBG-2026-01');
   const [allocQuotaReason, setAllocQuotaReason] = useState('');
 
@@ -127,6 +131,7 @@ export function AssetsPage() {
   const [editAsset, setEditAsset] = useState<AssetItem | null>(null);
   const [editName, setEditName] = useState('');
   const [editPurpose, setEditPurpose] = useState<UsagePurpose>('DIRECT_MISSION');
+  const [editOperatorId, setEditOperatorId] = useState('');
   const [editInsNo, setEditInsNo] = useState('');
   const [editInsExpiry, setEditInsExpiry] = useState('');
   const [editSecret, setEditSecret] = useState(false);
@@ -136,7 +141,7 @@ export function AssetsPage() {
 
   const buildFilterParams = useCallback(
     (targetPage = page, overrideBatch?: string, searchText = searchRef.current) => {
-      const params: Record<string, string | number> = {
+      const params: Record<string, string | number | boolean> = {
         page: targetPage,
         pageSize,
         sortBy,
@@ -152,15 +157,16 @@ export function AssetsPage() {
       if (filterAssetClass) params.assetClass = filterAssetClass;
       if (filterCategory) params.categoryId = filterCategory;
       if (filterStatus) params.status = filterStatus;
+      if (onlyMyCustody) params.onlyMyCustody = true;
       return params;
     },
-    [page, pageSize, sortBy, sortDir, filterStatus, filterUnit, filterVoucher, filterYear, filterLocation, filterAssetClass, filterCategory, filterBatchCode]
+    [page, pageSize, sortBy, sortDir, filterStatus, filterUnit, filterVoucher, filterYear, filterLocation, filterAssetClass, filterCategory, filterBatchCode, onlyMyCustody]
   );
 
   const fetchAssetsBundle = useCallback(
     async (mode: 'batch' | 'code', targetPage: number, overrideBatch?: string, searchText = searchRef.current) => {
       const params = buildFilterParams(targetPage, overrideBatch, searchText);
-      const [listRes, mRes, cRes, uRes, lRes] = await Promise.all([
+      const [listRes, mRes, cRes, uRes, lRes, usrRes] = await Promise.all([
         mode === 'batch'
           ? api.get<PagedAssetsResponse<AssetBatchSummaryItem>>('/assets/batches', { params })
           : api.get<PagedAssetsResponse<AssetItem>>('/assets/paged', { params }),
@@ -168,6 +174,7 @@ export function AssetsPage() {
         api.get<AssetCategory[]>('/categories'),
         api.get<OrganizationUnit[]>('/org-units'),
         api.get<LocationItem[]>('/locations'),
+        isAdmin ? api.get<AssignableUserItem[]>('/transfers/assignable-users') : Promise.resolve({ data: [] as AssignableUserItem[] }),
       ]);
       return {
         mode,
@@ -176,9 +183,10 @@ export function AssetsPage() {
         categories: cRes.data,
         units: uRes.data,
         locations: lRes.data,
+        users: usrRes.data,
       };
     },
-    [buildFilterParams]
+    [buildFilterParams, isAdmin]
   );
 
   const applyAssetsBundle = (bundle: Awaited<ReturnType<typeof fetchAssetsBundle>>) => {
@@ -195,6 +203,7 @@ export function AssetsPage() {
     setCategories(bundle.categories);
     setUnits(bundle.units);
     setLocations(bundle.locations);
+    if (isAdmin) setAssignableUsers(bundle.users);
     if (bundle.models.length > 0) setModelId((prev) => prev || bundle.models[0].id);
     if (bundle.categories.length > 0) setQmCatId((prev) => prev || bundle.categories[0].id);
     if (bundle.units.length > 0) {
@@ -247,6 +256,7 @@ export function AssetsPage() {
     setFilterAssetClass('');
     setFilterCategory('');
     setFilterStatus('');
+    setOnlyMyCustody(false);
     setSortBy('name');
     setSortDir('asc');
     setPage(1);
@@ -357,10 +367,12 @@ export function AssetsPage() {
       const { data } = await api.post(`/assets/${allocAsset.id}/allocate`, {
         managingUnitId: allocUnitId,
         homeLocationId: allocLocId,
+        operatorUserId: allocOperatorId || null,
         documentRefNo: allocDocRef,
         quotaExceptionReason: allocQuotaReason.trim() || null,
       });
       setAllocAsset(null);
+      setAllocOperatorId('');
       setAllocQuotaReason('');
       setNotice(data.quotaWarningMessage || `Đã cấp phát bàn giao ${allocAsset.assetCode} thành công (IN_USE).`);
       await loadData();
@@ -454,6 +466,7 @@ export function AssetsPage() {
     setEditAsset(a);
     setEditName(a.name);
     setEditPurpose(a.usagePurpose);
+    setEditOperatorId(a.operatorUserId ?? '');
     setEditInsNo(a.insurancePolicyNo ?? '');
     setEditInsExpiry(a.insuranceExpiry ?? '');
     setEditSecret(a.isStateSecret);
@@ -474,6 +487,7 @@ export function AssetsPage() {
         isStateSecret: editSecret,
         originalCostAttempt: null,
         customSpecsJson: editSpecs,
+        operatorUserId: editOperatorId || null,
       });
       setEditAsset(null);
       setNotice(`Đã cập nhật thông tin tài sản ${editAsset.assetCode}.`);
@@ -557,14 +571,26 @@ export function AssetsPage() {
               Tài sản theo mã (phiên bản)
             </button>
           </div>
-          {filterBatchCode && (
+          <div className="flex flex-wrap items-center gap-2">
             <button
-              onClick={() => { setFilterBatchCode(''); setPage(1); }}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-blue-50 text-[#0B3D91] border border-blue-200 rounded-full cursor-pointer whitespace-nowrap"
+              onClick={() => { setOnlyMyCustody((v) => !v); setPage(1); }}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer whitespace-nowrap transition-colors ${
+                onlyMyCustody
+                  ? 'bg-teal-600 text-white border-teal-600'
+                  : 'bg-white text-teal-800 border-teal-300 hover:bg-teal-50'
+              }`}
             >
-              Đang lọc lô: <span className="font-mono">{filterBatchCode}</span> <X className="w-3.5 h-3.5" />
+              {onlyMyCustody ? '✓ Đang lọc: Phòng & TB tôi phụ trách' : 'Phòng & TB tôi phụ trách'}
             </button>
-          )}
+            {filterBatchCode && (
+              <button
+                onClick={() => { setFilterBatchCode(''); setPage(1); }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-blue-50 text-[#0B3D91] border border-blue-200 rounded-full cursor-pointer whitespace-nowrap"
+              >
+                Đang lọc lô: <span className="font-mono">{filterBatchCode}</span> <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1017,6 +1043,13 @@ export function AssetsPage() {
                 </select>
               </div>
               <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">KTV / Cán bộ trực tiếp vận hành thiết bị</label>
+                <select value={allocOperatorId} onChange={(e) => setAllocOperatorId(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white">
+                  <option value="">-- Chưa chỉ định --</option>
+                  {assignableUsers.map((u) => <option key={u.userId} value={u.userId}>{u.employeeCode} — {u.fullName} ({u.unitName})</option>)}
+                </select>
+              </div>
+              <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Số Biên bản bàn giao</label>
                 <input value={allocDocRef} onChange={(e) => setAllocDocRef(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
               </div>
@@ -1051,9 +1084,15 @@ export function AssetsPage() {
                   <div className="text-xs text-slate-500 mt-1">
                     {detail.asset.categoryName} · {detail.asset.managingUnitName} ({detail.asset.currentLocationName ?? 'Kho'})
                   </div>
-                  <div className="mt-2 flex gap-2 text-xs">
+                  <div className="mt-2 flex flex-wrap gap-2 text-xs">
                     <span className="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded bg-slate-100 font-semibold tabular-nums">Nguyên giá: {fmtVnd(detail.asset.originalCost)}</span>
                     <span className="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 font-semibold tabular-nums">Còn lại: {fmtVnd(detail.asset.remainingValue)}</span>
+                    {detail.asset.assignedUserName && (
+                      <span className="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded bg-blue-50 text-[#0B3D91] font-semibold">Người dùng: {detail.asset.assignedUserName}</span>
+                    )}
+                    {detail.asset.operatorUserName && (
+                      <span className="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 font-semibold">KTV vận hành: {detail.asset.operatorUserName}</span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1174,6 +1213,15 @@ export function AssetsPage() {
                 <option value="DIRECT_MISSION">Phục vụ trực tiếp đào tạo & NCKH</option>
                 <option value="AUXILIARY_SUPPORT">Phục vụ phụ trợ / hành chính</option>
                 <option value="COMMERCIAL_LEASE_JV">Kinh doanh, cho thuê, liên doanh liên kết</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">KTV / Cán bộ trực tiếp vận hành thiết bị</label>
+              <select value={editOperatorId} onChange={(e) => setEditOperatorId(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white">
+                <option value="">-- Chưa chỉ định / Bàn giao trống --</option>
+                {assignableUsers.map((u) => (
+                  <option key={u.userId} value={u.userId}>{u.employeeCode} — {u.fullName} ({u.unitName})</option>
+                ))}
               </select>
             </div>
             <div className="grid grid-cols-2 gap-3">

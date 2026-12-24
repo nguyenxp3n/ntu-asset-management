@@ -1,18 +1,19 @@
 namespace NtuAsset.Domain.Enums;
 
 /// <summary>
-/// 8 vai trò chuẩn theo QĐ 686/QĐ-ĐHNT (Chương II - Điều 11 đến Điều 15).
+/// 9 vai trò chuẩn NTU: 8 vai trò QĐ 686/QĐ-ĐHNT (Điều 11-15) + 1 vai trò Cán bộ/KTV quản lý &amp; vận hành thiết bị (HDSD qlts.ntu.edu.vn).
 /// </summary>
 public enum SystemRole
 {
-    RECTOR = 1,          // Hiệu trưởng / Phó Hiệu trưởng (Ban Giám hiệu)
-    INFRA_IT_ADMIN = 2,  // Phòng Hạ tầng và Công nghệ thông tin (Chủ trì)
-    FINANCE_STAFF = 3,   // Phòng Tài chính (Kế toán tài sản, khấu hao)
-    LAB_COORD = 4,       // Trung tâm NC&PT Công nghệ cao
-    UNIT_MANAGER = 5,    // Trưởng đơn vị (Khoa, Phòng, Viện, Trung tâm, Trường chuyên ngành)
-    STAFF = 6,           // Viên chức, Người lao động (VC, NLĐ)
-    GATE_SECURITY = 7,   // Văn phòng Trường (Kiểm soát tài sản ra/vào cổng & PCCC)
-    AUDITOR = 8          // Tổ kiểm tra nội bộ / Ban Thanh tra nhân dân (Read-only, có thời hạn)
+    RECTOR = 1,           // Hiệu trưởng / Phó Hiệu trưởng (Ban Giám hiệu)
+    INFRA_IT_ADMIN = 2,   // Phòng Hạ tầng và Công nghệ thông tin (Chủ trì)
+    FINANCE_STAFF = 3,    // Phòng Tài chính (Kế toán tài sản, khấu hao)
+    LAB_COORD = 4,        // Trung tâm NC&PT Công nghệ cao
+    UNIT_MANAGER = 5,     // Trưởng đơn vị (Khoa, Phòng, Viện, Trung tâm, Trường chuyên ngành)
+    STAFF = 6,            // Viên chức, Người lao động (VC, NLĐ)
+    GATE_SECURITY = 7,    // Văn phòng Trường (Kiểm soát tài sản ra/vào cổng & PCCC)
+    AUDITOR = 8,          // Tổ kiểm tra nội bộ / Ban Thanh tra nhân dân (Read-only, có thời hạn)
+    ASSET_TECHNICIAN = 9  // Cán bộ / Kỹ thuật viên trực tiếp quản lý, vận hành tài sản thiết bị
 }
 
 public enum UnitLevel

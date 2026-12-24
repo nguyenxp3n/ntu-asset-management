@@ -45,6 +45,14 @@ public class AssetLifecycleService(
                 throw new DomainException("USER_INACTIVE", "Cán bộ nhận bàn giao đang bị khóa tài khoản.", 422);
         }
 
+        if (req.OperatorUserId.HasValue)
+        {
+            var opUser = await db.Users.FirstOrDefaultAsync(u => u.Id == req.OperatorUserId.Value, ct)
+                ?? throw new DomainException("USER_NOT_FOUND", "Không tìm thấy cán bộ/KTV vận hành thiết bị.", 404);
+            if (!opUser.IsActive)
+                throw new DomainException("USER_INACTIVE", "Cán bộ/KTV vận hành thiết bị đang bị khóa tài khoản.", 422);
+        }
+
         // BR-04: Kiểm tra tiêu chuẩn định mức của đơn vị đích
         var quota = await db.QuotaStandards
             .Where(q => q.AssetCategoryId == asset.Model.CategoryId && q.ApprovalStatus == WorkflowStatus.APPROVED)
@@ -79,6 +87,7 @@ public class AssetLifecycleService(
             asset.HomeLocationId = targetLoc.Id;
             asset.CurrentLocationId = targetLoc.Id;
             asset.AssignedUserId = req.AssignedUserId;
+            asset.OperatorUserId = req.OperatorUserId;
             asset.PutInUseDate = putInUse;
             asset.QuotaStandardId = quota?.Id;
             if (asset.Model.MaintenanceIntervalDays.HasValue)
@@ -115,6 +124,7 @@ public class AssetLifecycleService(
             asset.Status = AssetStatus.RECLAIMED;
             if (htUnit is not null) asset.ManagingUnitId = htUnit.Id;
             asset.AssignedUserId = null;
+            asset.OperatorUserId = null;
             asset.UpdatedAt = DateTimeOffset.UtcNow;
 
             audit.StageLog("Asset", asset.Id, "RECLAIM_ASSET", actorId,
@@ -132,9 +142,10 @@ public class AssetLifecycleService(
     /// WF-04A (Điều chuyển nội bộ) & WF-04B (Điều chuyển liên đơn vị).
     /// Chặn cứng BR-05 (đang cho thuê/liên kết) và khóa PaymentAmount = 0 (Điều 26.4).
     /// </summary>
-    public async Task<List<TransferRequestDto>> ListTransfersAsync(CancellationToken ct = default)
+    public async Task<List<TransferRequestDto>> ListTransfersAsync(
+        Guid? restrictUnitId = null, bool canSeeStateSecret = true, CancellationToken ct = default)
     {
-        var list = await db.TransferRequests
+        var query = db.TransferRequests
             .Include(t => t.Asset)
             .Include(t => t.FromUnit)
             .Include(t => t.ToUnit)
@@ -145,9 +156,18 @@ public class AssetLifecycleService(
             .Include(t => t.Items).ThenInclude(i => i.FromLocation)
             .Include(t => t.Items).ThenInclude(i => i.ToLocation)
             .Include(t => t.Items).ThenInclude(i => i.ToAssignedUser)
-            .OrderByDescending(t => t.CreatedAt)
-            .ToListAsync(ct);
+            .AsQueryable();
 
+        if (!canSeeStateSecret)
+            query = query.Where(t => !t.Asset.IsStateSecret && !t.Items.Any(i => i.Asset.IsStateSecret));
+
+        if (restrictUnitId.HasValue)
+        {
+            var subtree = await catalogService.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct);
+            query = query.Where(t => subtree.Contains(t.FromUnitId) || subtree.Contains(t.ToUnitId));
+        }
+
+        var list = await query.OrderByDescending(t => t.CreatedAt).ToListAsync(ct);
         return list.Select(MapTransfer).ToList();
     }
 
@@ -155,7 +175,8 @@ public class AssetLifecycleService(
     /// NTU HDSD mục 5 & 6: Tạo Biên bản điều chuyển nội bộ / Gán nhân sự sử dụng gom NHIỀU tài sản cùng lúc.
     /// </summary>
     public async Task<TransferRequestDto> CreateBulkTransferMinuteAsync(
-        Guid actorId, Guid actorUnitId, bool isHtAdmin, CreateBulkTransferMinuteRequest req, CancellationToken ct = default)
+        Guid actorId, Guid actorUnitId, bool isHtAdmin, CreateBulkTransferMinuteRequest req,
+        bool canSeeStateSecret = true, CancellationToken ct = default)
     {
         var distinctIds = req.AssetIds?.Distinct().ToList() ?? [];
         if (distinctIds.Count == 0)
@@ -170,12 +191,15 @@ public class AssetLifecycleService(
         var toUnit = await db.OrganizationUnits.FirstOrDefaultAsync(u => u.Id == req.ToUnitId, ct)
             ?? throw new DomainException("ORG_UNIT_NOT_FOUND", "Không tìm thấy đơn vị đích.", 404);
 
+        var allowedUnits = isHtAdmin ? null : await catalogService.GetUnitSubtreeIdsAsync(actorUnitId, ct);
         await ValidateTargetLocationAndUserAsync(req.ToLocationId, req.ToAssignedUserId, ct);
 
         foreach (var a in assets)
         {
+            if (a.IsStateSecret && !canSeeStateSecret)
+                throw new DomainException("ASSET_NOT_FOUND", "Một hoặc nhiều tài sản trong danh sách không tồn tại.", 404);
             a.EnsureTransferable();
-            if (!isHtAdmin && a.ManagingUnitId != actorUnitId)
+            if (allowedUnits is not null && !allowedUnits.Contains(a.ManagingUnitId))
                 throw new DomainException("UNIT_SCOPE_FORBIDDEN", $"Tài sản {a.AssetCode} không thuộc đơn vị bạn.", 403);
             if (a.ManagingUnitId != toUnit.Id)
                 throw new DomainException("TRANSFER_SCOPE_MISMATCH", $"Biên bản nội bộ chỉ gom tài sản trong cùng đơn vị ({toUnit.Name}).", 400);
@@ -237,6 +261,24 @@ public class AssetLifecycleService(
                 a.UpdatedAt = DateTimeOffset.UtcNow;
             }
 
+            // Gửi thông báo đến Phòng HT&CNTT, Phòng Tài chính và Trưởng đơn vị chủ quản (Điều 26.3 & Option 3 SoD)
+            var notifyRecipients = await db.Users
+                .Where(u => u.IsActive && u.Id != actorId && (
+                    u.UserRoles.Any(r => r.RoleCode == SystemRole.INFRA_IT_ADMIN || r.RoleCode == SystemRole.FINANCE_STAFF) ||
+                    (u.UnitId == toUnit.Id && u.UserRoles.Any(r => r.RoleCode == SystemRole.UNIT_MANAGER))))
+                .Select(u => u.Id).Distinct().ToListAsync(token);
+
+            foreach (var uid in notifyRecipients)
+            {
+                db.Add(new Notification
+                {
+                    RecipientUserId = uid,
+                    Category = "INTRA_UNIT_TRANSFER",
+                    Title = $"Thông báo biên bản nội bộ ({minute.RequestNo})",
+                    Message = $"Đơn vị {toUnit.Name} đã lập biên bản {(req.IsUserAssignment ? "gán nhân sự" : "điều chuyển nội bộ")} {minute.RequestNo} gồm {assets.Count} tài sản."
+                });
+            }
+
             audit.StageLog("TransferRequest", minute.Id,
                 req.IsUserAssignment ? "BULK_ASSIGN_USER_MINUTE" : "BULK_INTRA_TRANSFER_MINUTE",
                 actorId,
@@ -248,12 +290,22 @@ public class AssetLifecycleService(
         return await GetTransferDtoAsync(minute.Id, ct);
     }
 
+    private static bool HasStateSecretAsset(TransferRequest t)
+        => (t.Asset?.IsStateSecret ?? false) || t.Items.Any(i => i.Asset?.IsStateSecret == true);
+
     public async Task<TransferRequestDto> AddMinuteItemsAsync(
-        Guid actorId, Guid actorUnitId, bool isGlobalAdmin, Guid transferId, AddTransferMinuteItemsRequest req, CancellationToken ct = default)
+        Guid actorId, Guid actorUnitId, bool isGlobalAdmin, Guid transferId, AddTransferMinuteItemsRequest req,
+        bool canSeeStateSecret = true, CancellationToken ct = default)
     {
-        var tr = await db.TransferRequests.Include(t => t.Items).FirstOrDefaultAsync(t => t.Id == transferId, ct)
+        var tr = await db.TransferRequests
+            .Include(t => t.Asset)
+            .Include(t => t.Items).ThenInclude(i => i.Asset)
+            .FirstOrDefaultAsync(t => t.Id == transferId, ct)
             ?? throw new DomainException("TRANSFER_NOT_FOUND", "Không tìm thấy biên bản điều chuyển.", 404);
-        if (!isGlobalAdmin && tr.FromUnitId != actorUnitId && tr.ToUnitId != actorUnitId)
+        if (!canSeeStateSecret && HasStateSecretAsset(tr))
+            throw new DomainException("TRANSFER_NOT_FOUND", "Không tìm thấy biên bản điều chuyển.", 404);
+        var allowedUnits = isGlobalAdmin ? null : await catalogService.GetUnitSubtreeIdsAsync(actorUnitId, ct);
+        if (allowedUnits is not null && !allowedUnits.Contains(tr.FromUnitId) && !allowedUnits.Contains(tr.ToUnitId))
             throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền chỉnh sửa biên bản điều chuyển của đơn vị khác.", 403);
         if (tr.Scope != TransferScope.INTRA_UNIT)
             throw new DomainException("TRANSFER_SCOPE_MISMATCH", "Chỉ được thêm tài sản vào biên bản điều chuyển nội bộ.", 422);
@@ -272,10 +324,12 @@ public class AssetLifecycleService(
             throw new DomainException("ASSET_NOT_FOUND", "Một hoặc nhiều tài sản được chọn không tồn tại.", 404);
         foreach (var a in assets)
         {
+            if (a.IsStateSecret && !canSeeStateSecret)
+                throw new DomainException("ASSET_NOT_FOUND", "Một hoặc nhiều tài sản được chọn không tồn tại.", 404);
             a.EnsureTransferable();
             if (a.ManagingUnitId != tr.ToUnitId)
                 throw new DomainException("TRANSFER_SCOPE_MISMATCH", $"Tài sản {a.AssetCode} không thuộc đơn vị của biên bản.", 422);
-            if (!isGlobalAdmin && a.ManagingUnitId != actorUnitId)
+            if (allowedUnits is not null && !allowedUnits.Contains(a.ManagingUnitId))
                 throw new DomainException("UNIT_SCOPE_FORBIDDEN", $"Tài sản {a.AssetCode} không thuộc đơn vị bạn.", 403);
         }
 
@@ -305,10 +359,18 @@ public class AssetLifecycleService(
     }
 
     public async Task<TransferRequestDto> RemoveMinuteItemAsync(
-        Guid actorId, Guid actorUnitId, bool isGlobalAdmin, Guid transferId, Guid itemId, CancellationToken ct = default)
+        Guid actorId, Guid actorUnitId, bool isGlobalAdmin, Guid transferId, Guid itemId,
+        bool canCreateInterUnit = true, bool canSeeStateSecret = true, CancellationToken ct = default)
     {
-        var tr = await db.TransferRequests.Include(t => t.Items).FirstOrDefaultAsync(t => t.Id == transferId, ct)
+        var tr = await db.TransferRequests
+            .Include(t => t.Asset)
+            .Include(t => t.Items).ThenInclude(i => i.Asset)
+            .FirstOrDefaultAsync(t => t.Id == transferId, ct)
             ?? throw new DomainException("TRANSFER_NOT_FOUND", "Không tìm thấy biên bản điều chuyển.", 404);
+        if (!canSeeStateSecret && HasStateSecretAsset(tr))
+            throw new DomainException("TRANSFER_NOT_FOUND", "Không tìm thấy biên bản điều chuyển.", 404);
+        if (tr.Scope == TransferScope.INTER_UNIT && !canCreateInterUnit)
+            throw new DomainException("INTER_UNIT_FORBIDDEN", "Cán bộ/KTV không có quyền chỉnh sửa biên bản điều chuyển liên đơn vị.", 403);
         if (!isGlobalAdmin && tr.FromUnitId != actorUnitId && tr.ToUnitId != actorUnitId)
             throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền chỉnh sửa biên bản điều chuyển của đơn vị khác.", 403);
         if (tr.IsLocked)
@@ -354,10 +416,18 @@ public class AssetLifecycleService(
     }
 
     public async Task<TransferRequestDto> AttachSignedMinuteAsync(
-        Guid actorId, Guid actorUnitId, bool isGlobalAdmin, Guid transferId, string fileName, string storedPath, CancellationToken ct = default)
+        Guid actorId, Guid actorUnitId, bool isGlobalAdmin, Guid transferId, string fileName, string storedPath,
+        bool canCreateInterUnit = true, bool canSeeStateSecret = true, CancellationToken ct = default)
     {
-        var tr = await db.TransferRequests.FirstOrDefaultAsync(t => t.Id == transferId, ct)
+        var tr = await db.TransferRequests
+            .Include(t => t.Asset)
+            .Include(t => t.Items).ThenInclude(i => i.Asset)
+            .FirstOrDefaultAsync(t => t.Id == transferId, ct)
             ?? throw new DomainException("TRANSFER_NOT_FOUND", "Không tìm thấy biên bản điều chuyển.", 404);
+        if (!canSeeStateSecret && HasStateSecretAsset(tr))
+            throw new DomainException("TRANSFER_NOT_FOUND", "Không tìm thấy biên bản điều chuyển.", 404);
+        if (tr.Scope == TransferScope.INTER_UNIT && !canCreateInterUnit)
+            throw new DomainException("INTER_UNIT_FORBIDDEN", "Cán bộ/KTV không có quyền đính kèm file biên bản điều chuyển liên đơn vị.", 403);
         if (!isGlobalAdmin && tr.FromUnitId != actorUnitId && tr.ToUnitId != actorUnitId)
             throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền tải lên biên bản của đơn vị khác.", 403);
         if (tr.IsLocked)
@@ -380,22 +450,39 @@ public class AssetLifecycleService(
     }
 
     public async Task<(string FileName, string FilePath)> GetSignedMinuteFileAsync(
-        Guid actorUnitId, bool isGlobalAdmin, Guid transferId, CancellationToken ct = default)
+        Guid actorUnitId, bool canReadAll, bool canSeeStateSecret, Guid transferId, CancellationToken ct = default)
     {
-        var tr = await db.TransferRequests.FirstOrDefaultAsync(t => t.Id == transferId, ct)
+        var tr = await db.TransferRequests
+            .Include(t => t.Asset)
+            .Include(t => t.Items).ThenInclude(i => i.Asset)
+            .FirstOrDefaultAsync(t => t.Id == transferId, ct)
             ?? throw new DomainException("TRANSFER_NOT_FOUND", "Không tìm thấy biên bản.", 404);
-        if (!isGlobalAdmin && tr.FromUnitId != actorUnitId && tr.ToUnitId != actorUnitId)
-            throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền tải biên bản của đơn vị khác.", 403);
+        if (!canSeeStateSecret && HasStateSecretAsset(tr))
+            throw new DomainException("TRANSFER_NOT_FOUND", "Không tìm thấy biên bản.", 404);
+        if (!canReadAll)
+        {
+            var subtree = await catalogService.GetUnitSubtreeIdsAsync(actorUnitId, ct);
+            if (!subtree.Contains(tr.FromUnitId) && !subtree.Contains(tr.ToUnitId))
+                throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền tải biên bản của đơn vị khác.", 403);
+        }
         if (string.IsNullOrWhiteSpace(tr.SignedMinuteFilePath) || !File.Exists(tr.SignedMinuteFilePath))
             throw new DomainException("MINUTE_FILE_NOT_FOUND", "Biên bản chưa có file đính kèm đã ký.", 404);
         return (tr.SignedMinuteFileName ?? "bien-ban.pdf", tr.SignedMinuteFilePath);
     }
 
     public async Task<TransferRequestDto> RemoveSignedMinuteAsync(
-        Guid actorId, Guid actorUnitId, bool isGlobalAdmin, Guid transferId, CancellationToken ct = default)
+        Guid actorId, Guid actorUnitId, bool isGlobalAdmin, Guid transferId,
+        bool canCreateInterUnit = true, bool canSeeStateSecret = true, CancellationToken ct = default)
     {
-        var tr = await db.TransferRequests.FirstOrDefaultAsync(t => t.Id == transferId, ct)
+        var tr = await db.TransferRequests
+            .Include(t => t.Asset)
+            .Include(t => t.Items).ThenInclude(i => i.Asset)
+            .FirstOrDefaultAsync(t => t.Id == transferId, ct)
             ?? throw new DomainException("TRANSFER_NOT_FOUND", "Không tìm thấy biên bản.", 404);
+        if (!canSeeStateSecret && HasStateSecretAsset(tr))
+            throw new DomainException("TRANSFER_NOT_FOUND", "Không tìm thấy biên bản.", 404);
+        if (tr.Scope == TransferScope.INTER_UNIT && !canCreateInterUnit)
+            throw new DomainException("INTER_UNIT_FORBIDDEN", "Cán bộ/KTV không có quyền xóa file biên bản điều chuyển liên đơn vị.", 403);
         if (!isGlobalAdmin && tr.FromUnitId != actorUnitId && tr.ToUnitId != actorUnitId)
             throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền xóa file biên bản của đơn vị khác.", 403);
         if (tr.IsLocked)
@@ -424,7 +511,7 @@ public class AssetLifecycleService(
             .Include(u => u.Unit)
             .Include(u => u.UserRoles)
             .Where(u => u.IsActive && u.UserRoles.Any(r =>
-                (r.RoleCode == SystemRole.UNIT_MANAGER || r.RoleCode == SystemRole.INFRA_IT_ADMIN || r.RoleCode == SystemRole.LAB_COORD) &&
+                (r.RoleCode == SystemRole.UNIT_MANAGER || r.RoleCode == SystemRole.ASSET_TECHNICIAN || r.RoleCode == SystemRole.INFRA_IT_ADMIN || r.RoleCode == SystemRole.LAB_COORD) &&
                 (!r.ValidFrom.HasValue || r.ValidFrom.Value <= now) &&
                 (!r.ValidTo.HasValue || r.ValidTo.Value >= now)));
 
@@ -432,13 +519,13 @@ public class AssetLifecycleService(
             query = query.Where(u => u.UnitId == unitId.Value);
 
         var users = await query.OrderBy(u => u.Unit.Name).ThenBy(u => u.FullName).ToListAsync(ct);
+        var preferredOrder = new[] { SystemRole.UNIT_MANAGER, SystemRole.ASSET_TECHNICIAN, SystemRole.LAB_COORD, SystemRole.INFRA_IT_ADMIN };
         return users.Select(u =>
         {
-            var role = u.UserRoles
-                .Where(r => r.IsCurrentlyValid(now))
-                .Select(r => r.RoleCode.ToString())
-                .FirstOrDefault() ?? "UNIT_MANAGER";
-            return new UnitAssetManagerDto(u.Id, u.EmployeeCode, u.FullName, u.Email, u.Unit.Name, role);
+            var validRoles = u.UserRoles.Where(r => r.IsCurrentlyValid(now)).Select(r => r.RoleCode).ToList();
+            var role = preferredOrder.FirstOrDefault(p => validRoles.Contains(p));
+            var roleStr = role != default ? role.ToString() : (validRoles.FirstOrDefault().ToString());
+            return new UnitAssetManagerDto(u.Id, u.EmployeeCode, u.FullName, u.Email, u.Unit.Name, roleStr);
         }).ToList();
     }
 
@@ -459,8 +546,13 @@ public class AssetLifecycleService(
     }
 
     public async Task<TransferRequestDto> CreateTransferAsync(
-        Guid actorId, Guid actorUnitId, bool isHtAdmin, CreateTransferRequest req, CancellationToken ct = default)
+        Guid actorId, Guid actorUnitId, bool isHtAdmin, CreateTransferRequest req,
+        bool canCreateInterUnit = true, bool canSeeStateSecret = true, CancellationToken ct = default)
     {
+        if (req.Scope == TransferScope.INTER_UNIT && !canCreateInterUnit)
+            throw new DomainException("INTER_UNIT_FORBIDDEN",
+                "Cán bộ/KTV chỉ được lập phiếu điều chuyển nội bộ trong đơn vị. Điều chuyển liên đơn vị cần Trưởng đơn vị hoặc Phòng HT&CNTT đề xuất.", 403);
+
         if (req.PaymentAmount != 0m)
             throw new DomainException("BR_05_NO_TRANSFER_PAYMENT",
                 "Không được thực hiện thanh toán giá trị tài sản khi điều chuyển tài sản công (Điều 26.4 QĐ 686).", 422);
@@ -468,13 +560,20 @@ public class AssetLifecycleService(
         var asset = await catalogService.QueryAssetsWithIncludes().FirstOrDefaultAsync(a => a.Id == req.AssetId, ct)
             ?? throw new DomainException("ASSET_NOT_FOUND", "Không tìm thấy tài sản.", 404);
 
+        if (asset.IsStateSecret && !canSeeStateSecret)
+            throw new DomainException("ASSET_NOT_FOUND", "Không tìm thấy tài sản.", 404);
+
         asset.EnsureTransferable(); // BR-05 chặn nếu IsUnderLeaseOrJv == true
 
         var toUnit = await db.OrganizationUnits.FirstOrDefaultAsync(u => u.Id == req.ToUnitId, ct)
             ?? throw new DomainException("ORG_UNIT_NOT_FOUND", "Không tìm thấy đơn vị đích.", 404);
 
-        if (!isHtAdmin && actorUnitId != asset.ManagingUnitId)
-            throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Trưởng đơn vị chỉ được lập phiếu điều chuyển cho tài sản thuộc đơn vị mình.", 403);
+        if (!isHtAdmin)
+        {
+            var subtree = await catalogService.GetUnitSubtreeIdsAsync(actorUnitId, ct);
+            if (!subtree.Contains(asset.ManagingUnitId))
+                throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Chỉ được lập phiếu điều chuyển cho tài sản thuộc đơn vị mình.", 403);
+        }
 
         if (req.Scope == TransferScope.INTRA_UNIT)
         {
@@ -517,9 +616,11 @@ public class AssetLifecycleService(
                 asset.AssignedUserId = req.ToAssignedUserId ?? asset.AssignedUserId;
                 asset.UpdatedAt = DateTimeOffset.UtcNow;
 
-                var notifyRecipients = await db.UserRoles
-                    .Where(ur => ur.RoleCode == SystemRole.INFRA_IT_ADMIN || ur.RoleCode == SystemRole.FINANCE_STAFF)
-                    .Select(ur => ur.UserId).Distinct().ToListAsync(token);
+                var notifyRecipients = await db.Users
+                    .Where(u => u.IsActive && u.Id != actorId && (
+                        u.UserRoles.Any(ur => ur.RoleCode == SystemRole.INFRA_IT_ADMIN || ur.RoleCode == SystemRole.FINANCE_STAFF) ||
+                        (u.UnitId == asset.ManagingUnitId && u.UserRoles.Any(ur => ur.RoleCode == SystemRole.UNIT_MANAGER))))
+                    .Select(u => u.Id).Distinct().ToListAsync(token);
 
                 foreach (var uid in notifyRecipients)
                 {
@@ -618,6 +719,7 @@ public class AssetLifecycleService(
                     tr.Asset.CurrentLocationId = tr.ToLocationId.Value;
                 }
                 tr.Asset.AssignedUserId = tr.ToAssignedUserId;
+                tr.Asset.OperatorUserId = null;
                 tr.Asset.UpdatedAt = DateTimeOffset.UtcNow;
 
                 tr.Status = WorkflowStatus.COMPLETED;
@@ -640,7 +742,8 @@ public class AssetLifecycleService(
         }
     }
 
-    public async Task<TransferRequestDto> GetTransferDetailAsync(Guid id, CancellationToken ct = default)
+    public async Task<TransferRequestDto> GetTransferDetailAsync(
+        Guid id, Guid? restrictUnitId = null, bool canSeeStateSecret = true, CancellationToken ct = default)
     {
         var t = await db.TransferRequests
             .Include(x => x.Asset).Include(x => x.FromUnit).Include(x => x.ToUnit)
@@ -651,16 +754,38 @@ public class AssetLifecycleService(
             .Include(x => x.Items).ThenInclude(i => i.ToAssignedUser)
             .FirstOrDefaultAsync(x => x.Id == id, ct)
             ?? throw new DomainException("TRANSFER_NOT_FOUND", "Không tìm thấy phiếu điều chuyển.", 404);
+        if (!canSeeStateSecret && HasStateSecretAsset(t))
+            throw new DomainException("TRANSFER_NOT_FOUND", "Không tìm thấy phiếu điều chuyển.", 404);
+        if (restrictUnitId.HasValue)
+        {
+            var subtree = await catalogService.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct);
+            if (!subtree.Contains(t.FromUnitId) && !subtree.Contains(t.ToUnitId))
+                throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền xem phiếu điều chuyển của đơn vị khác.", 403);
+        }
         return MapTransfer(t);
     }
 
     public async Task<TransferRequestDto> UpdateTransferAsync(
-        Guid actorId, Guid actorUnitId, bool isGlobalAdmin, Guid id, UpdateTransferRequest req, CancellationToken ct = default)
+        Guid actorId, Guid actorUnitId, bool isGlobalAdmin, Guid id, UpdateTransferRequest req,
+        bool canCreateInterUnit = true, bool canSeeStateSecret = true, CancellationToken ct = default)
     {
-        var tr = await db.TransferRequests.FirstOrDefaultAsync(t => t.Id == id, ct)
+        var tr = await db.TransferRequests
+            .Include(t => t.Asset)
+            .Include(t => t.Items).ThenInclude(i => i.Asset)
+            .FirstOrDefaultAsync(t => t.Id == id, ct)
             ?? throw new DomainException("TRANSFER_NOT_FOUND", "Không tìm thấy phiếu điều chuyển.", 404);
-        if (!isGlobalAdmin && tr.FromUnitId != actorUnitId)
-            throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền sửa phiếu điều chuyển của đơn vị khác.", 403);
+        if (!canSeeStateSecret && HasStateSecretAsset(tr))
+            throw new DomainException("TRANSFER_NOT_FOUND", "Không tìm thấy phiếu điều chuyển.", 404);
+        if (tr.Scope == TransferScope.INTER_UNIT && !canCreateInterUnit)
+            throw new DomainException("INTER_UNIT_FORBIDDEN", "Cán bộ/KTV không có quyền sửa phiếu điều chuyển liên đơn vị.", 403);
+        if (!isGlobalAdmin)
+        {
+            var subtree = await catalogService.GetUnitSubtreeIdsAsync(actorUnitId, ct);
+            if (!subtree.Contains(tr.FromUnitId))
+                throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền sửa phiếu điều chuyển của đơn vị khác.", 403);
+        }
+        if (tr.IsLocked)
+            throw new DomainException("MINUTE_LOCKED", "Biên bản đã khóa cập nhật, không thể chỉnh sửa.", 422);
         if (tr.Status != WorkflowStatus.PENDING_APPROVAL)
             throw new DomainException("TRANSFER_LOCKED", "Chỉ được sửa phiếu điều chuyển đang ở trạng thái Chờ phê duyệt.", 422);
 
@@ -688,12 +813,27 @@ public class AssetLifecycleService(
         return await GetTransferDtoAsync(tr.Id, ct);
     }
 
-    public async Task DeleteTransferAsync(Guid actorId, Guid actorUnitId, bool isGlobalAdmin, Guid id, CancellationToken ct = default)
+    public async Task DeleteTransferAsync(
+        Guid actorId, Guid actorUnitId, bool isGlobalAdmin, Guid id,
+        bool canCreateInterUnit = true, bool canSeeStateSecret = true, CancellationToken ct = default)
     {
-        var tr = await db.TransferRequests.FirstOrDefaultAsync(t => t.Id == id, ct)
+        var tr = await db.TransferRequests
+            .Include(t => t.Asset)
+            .Include(t => t.Items).ThenInclude(i => i.Asset)
+            .FirstOrDefaultAsync(t => t.Id == id, ct)
             ?? throw new DomainException("TRANSFER_NOT_FOUND", "Không tìm thấy phiếu điều chuyển.", 404);
-        if (!isGlobalAdmin && tr.FromUnitId != actorUnitId)
-            throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền xóa phiếu điều chuyển của đơn vị khác.", 403);
+        if (!canSeeStateSecret && HasStateSecretAsset(tr))
+            throw new DomainException("TRANSFER_NOT_FOUND", "Không tìm thấy phiếu điều chuyển.", 404);
+        if (tr.Scope == TransferScope.INTER_UNIT && !canCreateInterUnit)
+            throw new DomainException("INTER_UNIT_FORBIDDEN", "Cán bộ/KTV không có quyền xóa phiếu điều chuyển liên đơn vị.", 403);
+        if (!isGlobalAdmin)
+        {
+            var subtree = await catalogService.GetUnitSubtreeIdsAsync(actorUnitId, ct);
+            if (!subtree.Contains(tr.FromUnitId))
+                throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền xóa phiếu điều chuyển của đơn vị khác.", 403);
+        }
+        if (tr.IsLocked)
+            throw new DomainException("MINUTE_LOCKED", "Biên bản đã khóa cập nhật, không thể xóa.", 422);
         if (tr.Status is WorkflowStatus.COMPLETED or WorkflowStatus.APPROVED)
             throw new DomainException("TRANSFER_DELETE_FORBIDDEN", "Không thể xóa phiếu điều chuyển đã phê duyệt hoặc đã hoàn tất bàn giao.", 422);
 
@@ -709,14 +849,24 @@ public class AssetLifecycleService(
     /// <summary>
     /// WF-06 (Điều 27, 28, 29, 31): Đề xuất, phê duyệt (phân cấp 500tr BR-06) & hoàn tất Thanh lý/Bán/Tiêu hủy (vật tư thu hồi BR-08).
     /// </summary>
-    public async Task<List<DisposalRequestDto>> ListDisposalsAsync(CancellationToken ct = default)
+    public async Task<List<DisposalRequestDto>> ListDisposalsAsync(
+        Guid? restrictUnitId = null, bool canSeeStateSecret = true, CancellationToken ct = default)
     {
-        var list = await db.DisposalRequests
+        var query = db.DisposalRequests
             .Include(d => d.Asset)
             .Include(d => d.RequestedBy)
-            .OrderByDescending(d => d.CreatedAt)
-            .ToListAsync(ct);
+            .AsQueryable();
 
+        if (!canSeeStateSecret)
+            query = query.Where(d => !d.Asset.IsStateSecret);
+
+        if (restrictUnitId.HasValue)
+        {
+            var subtree = await catalogService.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct);
+            query = query.Where(d => subtree.Contains(d.Asset.ManagingUnitId));
+        }
+
+        var list = await query.OrderByDescending(d => d.CreatedAt).ToListAsync(ct);
         return list.Select(MapDisposal).ToList();
     }
 
@@ -922,11 +1072,20 @@ public class AssetLifecycleService(
         }
     }
 
-    public async Task<DisposalRequestDto> GetDisposalDetailAsync(Guid id, CancellationToken ct = default)
+    public async Task<DisposalRequestDto> GetDisposalDetailAsync(
+        Guid id, Guid? restrictUnitId = null, bool canSeeStateSecret = true, CancellationToken ct = default)
     {
         var d = await db.DisposalRequests.Include(x => x.Asset).Include(x => x.RequestedBy)
             .FirstOrDefaultAsync(x => x.Id == id, ct)
             ?? throw new DomainException("DISPOSAL_NOT_FOUND", "Không tìm thấy hồ sơ thanh lý.", 404);
+        if (!canSeeStateSecret && d.Asset.IsStateSecret)
+            throw new DomainException("DISPOSAL_NOT_FOUND", "Không tìm thấy hồ sơ thanh lý.", 404);
+        if (restrictUnitId.HasValue)
+        {
+            var subtree = await catalogService.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct);
+            if (!subtree.Contains(d.Asset.ManagingUnitId))
+                throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền xem hồ sơ thanh lý của đơn vị khác.", 403);
+        }
         return MapDisposal(d);
     }
 
@@ -1006,6 +1165,7 @@ public class AssetLifecycleService(
             foreach (var a in assetsToMove)
             {
                 a.ManagingUnitId = target.Id;
+                a.OperatorUserId = null;
                 a.UpdatedAt = DateTimeOffset.UtcNow;
             }
 
@@ -1028,14 +1188,20 @@ public class AssetLifecycleService(
     /// <summary>
     /// WF-01 (Điều 11.1.c, 15.1.a, 17.3): Kế hoạch mua sắm / bảo trì hằng năm.
     /// </summary>
-    public async Task<List<ProcurementPlanDto>> ListProcurementPlansAsync(CancellationToken ct = default)
+    public async Task<List<ProcurementPlanDto>> ListProcurementPlansAsync(Guid? restrictUnitId = null, CancellationToken ct = default)
     {
-        var list = await db.ProcurementPlans
+        var query = db.ProcurementPlans
             .Include(p => p.Unit)
             .Include(p => p.CreatedBy)
-            .OrderByDescending(p => p.CreatedAt)
-            .ToListAsync(ct);
+            .AsQueryable();
 
+        if (restrictUnitId.HasValue)
+        {
+            var subtree = await catalogService.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct);
+            query = query.Where(p => subtree.Contains(p.UnitId));
+        }
+
+        var list = await query.OrderByDescending(p => p.CreatedAt).ToListAsync(ct);
         return list.Select(MapPlan).ToList();
     }
 
@@ -1176,11 +1342,17 @@ public class AssetLifecycleService(
         return MapPlan(plan);
     }
 
-    public async Task<ProcurementPlanDto> GetProcurementPlanDetailAsync(Guid id, CancellationToken ct = default)
+    public async Task<ProcurementPlanDto> GetProcurementPlanDetailAsync(Guid id, Guid? restrictUnitId = null, CancellationToken ct = default)
     {
         var plan = await db.ProcurementPlans.Include(p => p.Unit).Include(p => p.CreatedBy)
             .FirstOrDefaultAsync(p => p.Id == id, ct)
             ?? throw new DomainException("PLAN_NOT_FOUND", "Không tìm thấy kế hoạch mua sắm.", 404);
+        if (restrictUnitId.HasValue)
+        {
+            var subtree = await catalogService.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct);
+            if (!subtree.Contains(plan.UnitId))
+                throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền xem kế hoạch mua sắm của đơn vị khác.", 403);
+        }
         return MapPlan(plan);
     }
 

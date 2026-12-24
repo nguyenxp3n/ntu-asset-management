@@ -38,7 +38,9 @@ public sealed record LocationDto(
     string? ParentLocationName,
     LocationType LocationType,
     bool IsSharedFacility,
-    bool IsActive);
+    bool IsActive,
+    Guid? CustodianUserId = null,
+    string? CustodianUserName = null);
 
 public sealed record CreateLocationRequest(
     string Code,
@@ -46,7 +48,8 @@ public sealed record CreateLocationRequest(
     Guid UnitId,
     Guid? ParentLocationId,
     LocationType LocationType,
-    bool IsSharedFacility);
+    bool IsSharedFacility,
+    Guid? CustodianUserId = null);
 
 public sealed record UpdateLocationRequest(
     string Name,
@@ -54,7 +57,8 @@ public sealed record UpdateLocationRequest(
     Guid? ParentLocationId,
     LocationType LocationType,
     bool IsSharedFacility,
-    bool IsActive);
+    bool IsActive,
+    Guid? CustodianUserId = null);
 
 public sealed record OrgUnitDetailDto(
     OrganizationUnitDto Unit,

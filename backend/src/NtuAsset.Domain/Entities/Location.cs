@@ -13,7 +13,11 @@ public class Location : BaseEntity
     public bool IsSharedFacility { get; set; }
     public bool IsActive { get; set; } = true;
 
+    /// <summary>Option 3: Cán bộ / Kỹ thuật viên đầu mối trực tiếp quản lý, vận hành phòng/Lab/xưởng.</summary>
+    public Guid? CustodianUserId { get; set; }
+
     public OrganizationUnit Unit { get; set; } = null!;
     public Location? ParentLocation { get; set; }
+    public User? CustodianUser { get; set; }
     public ICollection<Location> ChildLocations { get; set; } = [];
 }

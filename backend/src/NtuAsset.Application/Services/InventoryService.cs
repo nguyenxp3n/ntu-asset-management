@@ -8,17 +8,24 @@ using NtuAsset.Domain.Enums;
 
 namespace NtuAsset.Application.Services;
 
-public class InventoryService(IAppDbContext db, IAuditLogService audit)
+public class InventoryService(IAppDbContext db, IAuditLogService audit, AssetCatalogService catalog)
 {
     private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> LicenseLocks = new();
-    public async Task<List<ConsumableBatchDto>> ListConsumablesAsync(CancellationToken ct = default)
+    public async Task<List<ConsumableBatchDto>> ListConsumablesAsync(Guid? restrictUnitId = null, CancellationToken ct = default)
     {
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        var list = await db.ConsumableBatches
+        var query = db.ConsumableBatches
             .Include(c => c.Category)
             .Include(c => c.Unit)
-            .OrderBy(c => c.BatchCode)
-            .ToListAsync(ct);
+            .AsQueryable();
+
+        if (restrictUnitId.HasValue)
+        {
+            var subtree = await catalog.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct);
+            query = query.Where(c => subtree.Contains(c.UnitId));
+        }
+
+        var list = await query.OrderBy(c => c.BatchCode).ToListAsync(ct);
 
         return list.Select(c => new ConsumableBatchDto(
             c.Id, c.BatchCode, c.Name, c.CategoryId, c.Category.Name,
@@ -76,11 +83,19 @@ public class InventoryService(IAppDbContext db, IAuditLogService audit)
             batch.ExpiryDate, batch.ExpiryDate.HasValue && batch.ExpiryDate.Value < today, batch.UnitPrice);
     }
 
-    public async Task<ConsumableBatchDto> UseConsumableAsync(Guid actorId, Guid batchId, UseConsumableRequest req, CancellationToken ct = default)
+    public async Task<ConsumableBatchDto> UseConsumableAsync(
+        Guid actorId, Guid batchId, UseConsumableRequest req, Guid? restrictUnitId = null, CancellationToken ct = default)
     {
         var batch = await db.ConsumableBatches.Include(c => c.Category).Include(c => c.Unit)
             .FirstOrDefaultAsync(c => c.Id == batchId, ct)
             ?? throw new DomainException("CONSUMABLE_NOT_FOUND", "Không tìm thấy lô vật tiêu hao.", 404);
+
+        if (restrictUnitId.HasValue)
+        {
+            var subtree = await catalog.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct);
+            if (!subtree.Contains(batch.UnitId))
+                throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền xuất dùng vật tư tiêu hao thuộc đơn vị khác.", 403);
+        }
 
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
         if (batch.ExpiryDate.HasValue && batch.ExpiryDate.Value < today)
@@ -168,12 +183,19 @@ public class InventoryService(IAppDbContext db, IAuditLogService audit)
             .ToList();
     }
 
-    public async Task<ConsumableBatchDetailDto> GetConsumableDetailAsync(Guid id, CancellationToken ct = default)
+    public async Task<ConsumableBatchDetailDto> GetConsumableDetailAsync(Guid id, Guid? restrictUnitId = null, CancellationToken ct = default)
     {
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
         var batch = await db.ConsumableBatches.Include(c => c.Category).Include(c => c.Unit)
             .FirstOrDefaultAsync(c => c.Id == id, ct)
             ?? throw new DomainException("CONSUMABLE_NOT_FOUND", "Không tìm thấy lô vật tiêu hao.", 404);
+
+        if (restrictUnitId.HasValue)
+        {
+            var subtree = await catalog.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct);
+            if (!subtree.Contains(batch.UnitId))
+                throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền xem chi tiết vật tư tiêu hao của đơn vị khác.", 403);
+        }
 
         var txs = await db.ConsumableTransactions
             .Include(t => t.Actor)
@@ -241,13 +263,20 @@ public class InventoryService(IAppDbContext db, IAuditLogService audit)
         }, ct);
     }
 
-    public async Task<List<SoftwareLicenseDto>> ListLicensesAsync(CancellationToken ct = default)
+    public async Task<List<SoftwareLicenseDto>> ListLicensesAsync(Guid? restrictUnitId = null, CancellationToken ct = default)
     {
-        var list = await db.SoftwareLicenses
+        var query = db.SoftwareLicenses
             .Include(l => l.ManagingUnit)
             .Include(l => l.Assignments)
-            .OrderBy(l => l.Code)
-            .ToListAsync(ct);
+            .AsQueryable();
+
+        if (restrictUnitId.HasValue)
+        {
+            var subtree = await catalog.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct);
+            query = query.Where(l => subtree.Contains(l.ManagingUnitId));
+        }
+
+        var list = await query.OrderBy(l => l.Code).ToListAsync(ct);
 
         return list.Select(l => new SoftwareLicenseDto(
             l.Id, l.Code, l.Name, l.Vendor, l.LicenseKeyMasked, l.TotalSeats,
@@ -291,21 +320,16 @@ public class InventoryService(IAppDbContext db, IAuditLogService audit)
             entity.LicenseKeyMasked, entity.TotalSeats, 0, entity.ExpiryDate, entity.OriginalCost, unit.Id, unit.Name);
     }
 
-    public async Task<SoftwareLicenseDto> AssignLicenseSeatAsync(Guid actorId, Guid licenseId, AssignLicenseRequest req, CancellationToken ct = default)
+    public async Task<SoftwareLicenseDto> AssignLicenseSeatAsync(
+        Guid actorId, Guid licenseId, AssignLicenseRequest req,
+        Guid? restrictUnitId = null, bool canSeeStateSecret = true, CancellationToken ct = default)
     {
         if (!req.AssetId.HasValue && !req.UserId.HasValue)
             throw new DomainException("ASSIGN_TARGET_REQUIRED", "Cần chọn thiết bị hoặc cán bộ nhận bản quyền.", 400);
 
-        if (req.AssetId.HasValue && !await db.Assets.AnyAsync(a => a.Id == req.AssetId.Value, ct))
-            throw new DomainException("ASSET_NOT_FOUND", "Không tìm thấy thiết bị được gán bản quyền.", 404);
-
-        if (req.UserId.HasValue)
-        {
-            var user = await db.Users.FirstOrDefaultAsync(u => u.Id == req.UserId.Value, ct)
-                ?? throw new DomainException("USER_NOT_FOUND", "Không tìm thấy cán bộ nhận bản quyền.", 404);
-            if (!user.IsActive)
-                throw new DomainException("USER_INACTIVE", "Cán bộ nhận bản quyền đang bị khóa tài khoản.", 422);
-        }
+        HashSet<Guid>? allowedUnits = restrictUnitId.HasValue
+            ? await catalog.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct)
+            : null;
 
         var sem = LicenseLocks.GetOrAdd(licenseId, _ => new SemaphoreSlim(1, 1));
         await sem.WaitAsync(ct);
@@ -314,6 +338,29 @@ public class InventoryService(IAppDbContext db, IAuditLogService audit)
             var lic = await db.SoftwareLicenses.Include(l => l.ManagingUnit).Include(l => l.Assignments)
                 .FirstOrDefaultAsync(l => l.Id == licenseId, ct)
                 ?? throw new DomainException("LICENSE_NOT_FOUND", "Không tìm thấy bản quyền phần mềm.", 404);
+
+            if (allowedUnits is not null && !allowedUnits.Contains(lic.ManagingUnitId))
+                throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền cấp phát bản quyền phần mềm của đơn vị khác.", 403);
+
+            if (req.AssetId.HasValue)
+            {
+                var asset = await db.Assets.FirstOrDefaultAsync(a => a.Id == req.AssetId.Value, ct)
+                    ?? throw new DomainException("ASSET_NOT_FOUND", "Không tìm thấy thiết bị được gán bản quyền.", 404);
+                if (!canSeeStateSecret && asset.IsStateSecret)
+                    throw new DomainException("ASSET_NOT_FOUND", "Không tìm thấy thiết bị được gán bản quyền.", 404);
+                if (allowedUnits is not null && !allowedUnits.Contains(asset.ManagingUnitId))
+                    throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Không được gán bản quyền cho thiết bị thuộc đơn vị khác.", 403);
+            }
+
+            if (req.UserId.HasValue)
+            {
+                var user = await db.Users.FirstOrDefaultAsync(u => u.Id == req.UserId.Value, ct)
+                    ?? throw new DomainException("USER_NOT_FOUND", "Không tìm thấy cán bộ nhận bản quyền.", 404);
+                if (!user.IsActive)
+                    throw new DomainException("USER_INACTIVE", "Cán bộ nhận bản quyền đang bị khóa tài khoản.", 422);
+                if (allowedUnits is not null && !allowedUnits.Contains(user.UnitId))
+                    throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Không được gán bản quyền phần mềm cho cán bộ thuộc đơn vị khác.", 403);
+            }
 
             if (lic.Assignments.Count >= lic.TotalSeats)
                 throw new DomainException("LICENSE_SEATS_FULL", $"Đã cấp hết {lic.TotalSeats} bản quyền (seats).", 422);
@@ -343,7 +390,8 @@ public class InventoryService(IAppDbContext db, IAuditLogService audit)
         }
     }
 
-    public async Task<SoftwareLicenseDetailDto> GetLicenseDetailAsync(Guid id, CancellationToken ct = default)
+    public async Task<SoftwareLicenseDetailDto> GetLicenseDetailAsync(
+        Guid id, Guid? restrictUnitId = null, bool canSeeStateSecret = true, CancellationToken ct = default)
     {
         var lic = await db.SoftwareLicenses
             .Include(l => l.ManagingUnit)
@@ -351,10 +399,17 @@ public class InventoryService(IAppDbContext db, IAuditLogService audit)
             .FirstOrDefaultAsync(l => l.Id == id, ct)
             ?? throw new DomainException("LICENSE_NOT_FOUND", "Không tìm thấy bản quyền phần mềm.", 404);
 
+        if (restrictUnitId.HasValue)
+        {
+            var subtree = await catalog.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct);
+            if (!subtree.Contains(lic.ManagingUnitId))
+                throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền xem chi tiết bản quyền của đơn vị khác.", 403);
+        }
+
         var assigns = await db.LicenseAssignments
             .Include(a => a.Asset)
             .Include(a => a.User)
-            .Where(a => a.LicenseId == id)
+            .Where(a => a.LicenseId == id && (canSeeStateSecret || a.Asset == null || !a.Asset.IsStateSecret))
             .OrderByDescending(a => a.CreatedAt)
             .Select(a => new LicenseAssignmentDto(
                 a.Id, a.AssetId, a.Asset != null ? a.Asset.AssetCode : null, a.Asset != null ? a.Asset.Name : null,
@@ -362,7 +417,7 @@ public class InventoryService(IAppDbContext db, IAuditLogService audit)
             .ToListAsync(ct);
 
         var dto = new SoftwareLicenseDto(lic.Id, lic.Code, lic.Name, lic.Vendor, lic.LicenseKeyMasked,
-            lic.TotalSeats, assigns.Count, lic.ExpiryDate, lic.OriginalCost, lic.ManagingUnitId, lic.ManagingUnit.Name);
+            lic.TotalSeats, lic.Assignments.Count, lic.ExpiryDate, lic.OriginalCost, lic.ManagingUnitId, lic.ManagingUnit.Name);
         return new SoftwareLicenseDetailDto(dto, assigns);
     }
 
@@ -414,8 +469,17 @@ public class InventoryService(IAppDbContext db, IAuditLogService audit)
         }, ct);
     }
 
-    public async Task UnassignLicenseSeatAsync(Guid actorId, Guid licenseId, Guid assignmentId, CancellationToken ct = default)
+    public async Task UnassignLicenseSeatAsync(Guid actorId, Guid licenseId, Guid assignmentId, Guid? restrictUnitId = null, CancellationToken ct = default)
     {
+        var lic = await db.SoftwareLicenses.FirstOrDefaultAsync(l => l.Id == licenseId, ct)
+            ?? throw new DomainException("LICENSE_NOT_FOUND", "Không tìm thấy bản quyền phần mềm.", 404);
+        if (restrictUnitId.HasValue)
+        {
+            var subtree = await catalog.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct);
+            if (!subtree.Contains(lic.ManagingUnitId))
+                throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền thu hồi bản quyền của đơn vị khác.", 403);
+        }
+
         var assign = await db.LicenseAssignments.FirstOrDefaultAsync(a => a.Id == assignmentId && a.LicenseId == licenseId, ct)
             ?? throw new DomainException("ASSIGNMENT_NOT_FOUND", "Không tìm thấy bản ghi gán bản quyền.", 404);
 

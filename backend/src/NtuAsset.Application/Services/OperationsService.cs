@@ -17,13 +17,28 @@ public class OperationsService(
     private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> AuditSessionLocks = new();
     private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> ContractLocks = new();
     // ===================== WF-03: BẢO TRÌ & SỬA CHỮA (01/BTBDSC) =====================
-    public async Task<List<MaintenanceTicketDto>> ListMaintenanceAsync(CancellationToken ct = default)
+    public async Task<List<MaintenanceTicketDto>> ListMaintenanceAsync(
+        Guid actorId, Guid? restrictUnitId = null, bool canSeeStateSecret = true, CancellationToken ct = default)
     {
-        var tickets = await db.MaintenanceTickets
+        var query = db.MaintenanceTickets
             .Include(t => t.Asset).ThenInclude(a => a.ManagingUnit)
             .Include(t => t.ReportedBy)
-            .OrderByDescending(t => t.CreatedAt)
-            .ToListAsync(ct);
+            .Include(t => t.AssignedTechnician)
+            .AsQueryable();
+
+        if (!canSeeStateSecret)
+            query = query.Where(t => !t.Asset.IsStateSecret);
+
+        if (restrictUnitId.HasValue)
+        {
+            var subtree = await catalog.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct);
+            query = query.Where(t =>
+                subtree.Contains(t.Asset.ManagingUnitId) ||
+                t.AssignedTechnicianId == actorId ||
+                t.ReportedById == actorId);
+        }
+
+        var tickets = await query.OrderByDescending(t => t.CreatedAt).ToListAsync(ct);
 
         var costByAsset = tickets
             .GroupBy(t => t.AssetId)
@@ -32,10 +47,35 @@ public class OperationsService(
         return tickets.Select(t => MapTicket(t, costByAsset.GetValueOrDefault(t.AssetId))).ToList();
     }
 
-    public async Task<MaintenanceTicketDto> CreateMaintenanceAsync(Guid actorId, CreateMaintenanceRequest req, CancellationToken ct = default)
+    public async Task<List<AssignableUserDto>> ListMaintenanceTechniciansAsync(CancellationToken ct = default)
+    {
+        var now = DateTimeOffset.UtcNow;
+        return await db.Users
+            .Include(u => u.Unit)
+            .Include(u => u.UserRoles)
+            .Where(u => u.IsActive && u.UserRoles.Any(r =>
+                (r.RoleCode == SystemRole.ASSET_TECHNICIAN || r.RoleCode == SystemRole.INFRA_IT_ADMIN) &&
+                (!r.ValidFrom.HasValue || r.ValidFrom.Value <= now) &&
+                (!r.ValidTo.HasValue || r.ValidTo.Value >= now)))
+            .OrderBy(u => u.Unit.Name)
+            .ThenBy(u => u.FullName)
+            .Select(u => new AssignableUserDto(u.Id, u.EmployeeCode, u.FullName, u.UnitId, u.Unit.Name))
+            .ToListAsync(ct);
+    }
+
+    public async Task<MaintenanceTicketDto> CreateMaintenanceAsync(
+        Guid actorId, Guid? restrictUnitId, bool canSeeStateSecret, CreateMaintenanceRequest req, CancellationToken ct = default)
     {
         var asset = await db.Assets.Include(a => a.ManagingUnit).FirstOrDefaultAsync(a => a.Id == req.AssetId, ct)
             ?? throw new DomainException("ASSET_NOT_FOUND", "Không tìm thấy tài sản.", 404);
+        if (asset.IsStateSecret && !canSeeStateSecret)
+            throw new DomainException("ASSET_NOT_FOUND", "Không tìm thấy tài sản.", 404);
+        if (restrictUnitId.HasValue)
+        {
+            var subtree = await catalog.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct);
+            if (!subtree.Contains(asset.ManagingUnitId))
+                throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn chỉ được lập phiếu bảo trì cho tài sản thuộc phạm vi đơn vị mình.", 403);
+        }
         if (asset.Status is AssetStatus.LIQUIDATED or AssetStatus.DESTROYED or AssetStatus.WRITTEN_OFF)
             throw new DomainException("ASSET_TERMINAL_STATUS",
                 $"Tài sản đã ở trạng thái kết thúc vòng đời ({asset.Status}), không thể lập phiếu bảo trì/sửa chữa.", 422);
@@ -63,27 +103,162 @@ public class OperationsService(
         return await GetTicketDtoAsync(ticket.Id, ct);
     }
 
-    public async Task<MaintenanceTicketDto> AcceptMaintenanceAsync(Guid htAdminId, Guid ticketId, CancellationToken ct = default)
+    public async Task<MaintenanceTicketDto> AcceptMaintenanceAsync(
+        Guid htAdminId, Guid ticketId, Guid? assignedTechnicianId = null, CancellationToken ct = default)
     {
         var ticket = await db.MaintenanceTickets.Include(t => t.Asset).FirstOrDefaultAsync(t => t.Id == ticketId, ct)
             ?? throw new DomainException("TICKET_NOT_FOUND", "Không tìm thấy phiếu sửa chữa.", 404);
         if (ticket.Status != WorkflowStatus.PENDING_REVIEW)
             throw new DomainException("INVALID_WORKFLOW_STATE", "Chỉ được tiếp nhận phiếu sửa chữa đang ở trạng thái Chờ thẩm định.", 422);
 
+        User? technician = null;
+        if (assignedTechnicianId.HasValue)
+            technician = await ValidateMaintenanceTechnicianAsync(assignedTechnicianId.Value, ticket.Asset.IsStateSecret, ct);
+
         await db.ExecuteInTransactionAsync(async token =>
         {
             ticket.Status = WorkflowStatus.APPROVED;
             ticket.HandledByHtId = htAdminId;
+            ticket.AssignedTechnicianId = technician?.Id;
             ticket.Asset.Status = AssetStatus.UNDER_MAINTENANCE;
             ticket.UpdatedAt = DateTimeOffset.UtcNow;
 
+            if (technician is not null)
+            {
+                db.Add(new Notification
+                {
+                    RecipientUserId = technician.Id,
+                    Category = "MAINTENANCE_ASSIGNED",
+                    Title = $"Phân công bảo trì / sửa chữa ({ticket.FormCode})",
+                    Message = $"Bạn được Phòng HT&CNTT phân công xử lý phiếu {ticket.FormCode} cho thiết bị {ticket.Asset.AssetCode} ({ticket.Asset.Name})."
+                });
+            }
+
             audit.StageLog("MaintenanceTicket", ticket.Id, "ACCEPT_MAINTENANCE", htAdminId,
-                after: new { ticket.FormCode, AssetStatus = "UNDER_MAINTENANCE" },
+                after: new { ticket.FormCode, AssetStatus = "UNDER_MAINTENANCE", AssignedTechnicianId = technician?.Id },
                 documentRefNo: ticket.FormCode);
             await db.SaveChangesAsync(token);
         }, ct);
 
         return await GetTicketDtoAsync(ticket.Id, ct);
+    }
+
+    public async Task<MaintenanceTicketDto> AssignMaintenanceTechnicianAsync(
+        Guid htAdminId, Guid ticketId, Guid assignedTechnicianId, CancellationToken ct = default)
+    {
+        var ticket = await db.MaintenanceTickets.Include(t => t.Asset).FirstOrDefaultAsync(t => t.Id == ticketId, ct)
+            ?? throw new DomainException("TICKET_NOT_FOUND", "Không tìm thấy phiếu sửa chữa.", 404);
+        if (ticket.Status != WorkflowStatus.APPROVED)
+            throw new DomainException("INVALID_WORKFLOW_STATE", "Chỉ được phân công kỹ thuật viên cho phiếu đang ở trạng thái Đã tiếp nhận (APPROVED).", 422);
+
+        var technician = await ValidateMaintenanceTechnicianAsync(assignedTechnicianId, ticket.Asset.IsStateSecret, ct);
+        var beforeTechId = ticket.AssignedTechnicianId;
+
+        await db.ExecuteInTransactionAsync(async token =>
+        {
+            ticket.AssignedTechnicianId = technician.Id;
+            ticket.UpdatedAt = DateTimeOffset.UtcNow;
+
+            db.Add(new Notification
+            {
+                RecipientUserId = technician.Id,
+                Category = "MAINTENANCE_ASSIGNED",
+                Title = $"Phân công bảo trì / sửa chữa ({ticket.FormCode})",
+                Message = $"Bạn được Phòng HT&CNTT phân công xử lý phiếu {ticket.FormCode} cho thiết bị {ticket.Asset.AssetCode} ({ticket.Asset.Name})."
+            });
+
+            audit.StageLog("MaintenanceTicket", ticket.Id, "ASSIGN_MAINTENANCE_TECHNICIAN", htAdminId,
+                before: new { AssignedTechnicianId = beforeTechId },
+                after: new { AssignedTechnicianId = technician.Id, technician.EmployeeCode },
+                documentRefNo: ticket.FormCode);
+            await db.SaveChangesAsync(token);
+        }, ct);
+
+        return await GetTicketDtoAsync(ticket.Id, ct);
+    }
+
+    public async Task<MaintenanceTicketDto> SubmitTechnicianReportAsync(
+        Guid actorId, bool isAdmin, bool canSeeStateSecret, Guid ticketId, SubmitTechnicianMaintenanceRequest req, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(req.TechnicianReportNote))
+            throw new DomainException("TECH_REPORT_REQUIRED", "Vui lòng nhập nội dung báo cáo kết quả kiểm tra/sửa chữa kỹ thuật.", 400);
+
+        var trimmedNote = req.TechnicianReportNote.Trim();
+        if (trimmedNote.Length > 2000)
+            throw new DomainException("NOTE_TOO_LONG", "Nội dung báo cáo kết quả kiểm tra/sửa chữa tối đa 2000 ký tự.", 400);
+
+        var ticket = await db.MaintenanceTickets.Include(t => t.Asset).FirstOrDefaultAsync(t => t.Id == ticketId, ct)
+            ?? throw new DomainException("TICKET_NOT_FOUND", "Không tìm thấy phiếu sửa chữa.", 404);
+        if (ticket.Asset.IsStateSecret && !canSeeStateSecret)
+            throw new DomainException("TICKET_NOT_FOUND", "Không tìm thấy phiếu sửa chữa.", 404);
+        if (!isAdmin && ticket.AssignedTechnicianId != actorId)
+            throw new DomainException("MAINTENANCE_TECHNICIAN_FORBIDDEN",
+                "Chỉ kỹ thuật viên được phân công xử lý phiếu này mới được gửi báo cáo kỹ thuật.", 403);
+        if (ticket.Status != WorkflowStatus.APPROVED)
+            throw new DomainException("INVALID_WORKFLOW_STATE",
+                "Chỉ được gửi báo cáo kỹ thuật khi phiếu đang ở trạng thái Đã tiếp nhận (APPROVED).", 422);
+
+        var now = DateTimeOffset.UtcNow;
+        await db.ExecuteInTransactionAsync(async token =>
+        {
+            ticket.TechnicianReportNote = trimmedNote;
+            ticket.IsRecoveryInitiative = req.IsRecoveryInitiative;
+            ticket.TechnicianSuggestsUnrepairable = req.SuggestsUnrepairable;
+            ticket.TechnicianSubmittedAt = now;
+            ticket.UpdatedAt = now;
+
+            var admins = await db.Users
+                .Where(u => u.IsActive && u.UserRoles.Any(r => r.RoleCode == SystemRole.INFRA_IT_ADMIN))
+                .Select(u => u.Id).Distinct().ToListAsync(token);
+
+            foreach (var adminId in admins)
+            {
+                db.Add(new Notification
+                {
+                    RecipientUserId = adminId,
+                    Category = "MAINTENANCE_TECH_SUBMITTED",
+                    Title = $"KTV đã báo cáo kết quả sửa chữa ({ticket.FormCode})",
+                    Message = $"Phiếu {ticket.FormCode} ({ticket.Asset.AssetCode}) đã có báo cáo kỹ thuật, chờ Phòng HT&CNTT nghiệm thu và chốt chi phí."
+                });
+            }
+
+            audit.StageLog("MaintenanceTicket", ticket.Id, "TECHNICIAN_SUBMIT_MAINTENANCE", actorId,
+                after: new
+                {
+                    ticket.FormCode,
+                    ticket.TechnicianReportNote,
+                    ticket.IsRecoveryInitiative,
+                    ticket.TechnicianSuggestsUnrepairable
+                },
+                documentRefNo: ticket.FormCode);
+            await db.SaveChangesAsync(token);
+        }, ct);
+
+        return await GetTicketDtoAsync(ticket.Id, ct);
+    }
+
+    private async Task<User> ValidateMaintenanceTechnicianAsync(Guid userId, bool requiresStateSecretClearance, CancellationToken ct)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var user = await db.Users.Include(u => u.UserRoles).FirstOrDefaultAsync(u => u.Id == userId, ct)
+            ?? throw new DomainException("TECHNICIAN_NOT_FOUND", "Không tìm thấy kỹ thuật viên được phân công.", 404);
+        if (!user.IsActive)
+            throw new DomainException("TECHNICIAN_INACTIVE", "Kỹ thuật viên được phân công đang bị khóa tài khoản.", 422);
+        if (requiresStateSecretClearance)
+        {
+            var hasSecretClearance = user.UserRoles.Any(r =>
+                r.RoleCode == SystemRole.INFRA_IT_ADMIN && r.IsCurrentlyValid(now));
+            if (!hasSecretClearance)
+                throw new DomainException("TECHNICIAN_SECRET_CLEARANCE_REQUIRED",
+                    "Thiết bị thuộc danh mục bí mật nhà nước chỉ được phân công cho cán bộ Phòng HT&CNTT (INFRA_IT_ADMIN).", 422);
+            return user;
+        }
+        var hasValidRole = user.UserRoles.Any(r =>
+            (r.RoleCode == SystemRole.ASSET_TECHNICIAN || r.RoleCode == SystemRole.INFRA_IT_ADMIN) &&
+            r.IsCurrentlyValid(now));
+        if (!hasValidRole)
+            throw new DomainException("TECHNICIAN_INVALID_ROLE", "Nhân sự được phân công phải có vai trò Kỹ thuật viên (ASSET_TECHNICIAN) hoặc Phòng HT&CNTT.", 422);
+        return user;
     }
 
     public async Task<MaintenanceTicketDto> CompleteMaintenanceAsync(
@@ -125,10 +300,23 @@ public class OperationsService(
         return await GetTicketDtoAsync(ticket.Id, ct);
     }
 
-    public async Task<MaintenanceTicketDto> GetMaintenanceDetailAsync(Guid id, CancellationToken ct = default)
+    public async Task<MaintenanceTicketDto> GetMaintenanceDetailAsync(
+        Guid id, Guid actorId, Guid? restrictUnitId = null, bool canSeeStateSecret = true, CancellationToken ct = default)
     {
-        var exists = await db.MaintenanceTickets.AnyAsync(t => t.Id == id, ct);
-        if (!exists) throw new DomainException("TICKET_NOT_FOUND", "Không tìm thấy phiếu sửa chữa.", 404);
+        var ticket = await db.MaintenanceTickets
+            .Include(t => t.Asset)
+            .FirstOrDefaultAsync(t => t.Id == id, ct)
+            ?? throw new DomainException("TICKET_NOT_FOUND", "Không tìm thấy phiếu sửa chữa.", 404);
+        if (ticket.Asset.IsStateSecret && !canSeeStateSecret)
+            throw new DomainException("TICKET_NOT_FOUND", "Không tìm thấy phiếu sửa chữa.", 404);
+        if (restrictUnitId.HasValue)
+        {
+            var subtree = await catalog.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct);
+            if (!subtree.Contains(ticket.Asset.ManagingUnitId) &&
+                ticket.AssignedTechnicianId != actorId &&
+                ticket.ReportedById != actorId)
+                throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền xem phiếu bảo trì của đơn vị khác.", 403);
+        }
         return await GetTicketDtoAsync(id, ct);
     }
 
@@ -174,24 +362,40 @@ public class OperationsService(
     }
 
     // ===================== WF-07: BÁO SỰ CỐ QR XUYÊN ĐƠN VỊ (BR-19, BR-20) =====================
-    public async Task<List<IncidentReportDto>> ListIncidentsAsync(CancellationToken ct = default)
+    public async Task<List<IncidentReportDto>> ListIncidentsAsync(
+        Guid actorId, Guid? restrictUnitId = null, bool canSeeStateSecret = true, CancellationToken ct = default)
     {
-        var list = await db.IncidentReports
+        var query = db.IncidentReports
             .Include(i => i.Asset).ThenInclude(a => a.ManagingUnit)
             .Include(i => i.Reporter)
-            .OrderByDescending(i => i.CreatedAt)
-            .ToListAsync(ct);
+            .AsQueryable();
 
+        if (!canSeeStateSecret)
+            query = query.Where(i => !i.Asset.IsStateSecret);
+
+        if (restrictUnitId.HasValue)
+        {
+            var subtree = await catalog.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct);
+            query = query.Where(i => subtree.Contains(i.Asset.ManagingUnitId) || i.ReporterId == actorId);
+        }
+
+        var list = await query.OrderByDescending(i => i.CreatedAt).ToListAsync(ct);
         return list.Select(MapIncident).ToList();
     }
 
     /// <summary>
     /// BR-19 (Điều 30.3): Cho phép BẤT KỲ VC, NLĐ nào quét QR báo sự cố kể cả với tài sản không thuộc đơn vị mình.
     /// </summary>
-    public async Task<IncidentReportDto> ReportIncidentAsync(Guid reporterId, Guid reporterUnitId, CreateIncidentRequest req, CancellationToken ct = default)
+    public async Task<IncidentReportDto> ReportIncidentAsync(
+        Guid reporterId, Guid reporterUnitId, CreateIncidentRequest req, bool canSeeStateSecret = true, CancellationToken ct = default)
     {
-        var asset = await db.Assets.Include(a => a.ManagingUnit).FirstOrDefaultAsync(a => a.Id == req.AssetId, ct)
+        var asset = await db.Assets
+            .Include(a => a.ManagingUnit)
+            .Include(a => a.CurrentLocation)
+            .FirstOrDefaultAsync(a => a.Id == req.AssetId, ct)
             ?? throw new DomainException("ASSET_NOT_FOUND", "Không tìm thấy tài sản.", 404);
+        if (asset.IsStateSecret && !canSeeStateSecret)
+            throw new DomainException("ASSET_NOT_FOUND", "Không tìm thấy tài sản.", 404);
         if (asset.Status is AssetStatus.LIQUIDATED or AssetStatus.DESTROYED or AssetStatus.WRITTEN_OFF)
             throw new DomainException("ASSET_TERMINAL_STATUS",
                 $"Tài sản đã ở trạng thái kết thúc vòng đời ({asset.Status}), không thể báo sự cố.", 422);
@@ -217,11 +421,18 @@ public class OperationsService(
 
             db.Add(incident);
 
-            // Gửi thông báo đến Phòng HT&CNTT & CC Trưởng đơn vị chủ quản (Điều 30.3)
-            var notifyUsers = await db.Users
-                .Where(u => u.UserRoles.Any(r => r.RoleCode == SystemRole.INFRA_IT_ADMIN)
-                            || (u.UnitId == asset.ManagingUnitId && u.UserRoles.Any(r => r.RoleCode == SystemRole.UNIT_MANAGER)))
-                .Select(u => u.Id).Distinct().ToListAsync(token);
+            // Gửi thông báo đến Phòng HT&CNTT, và (nếu không phải tài sản mật BR-11) đến Trưởng đơn vị chủ quản + KTV/Custodian trực tiếp phụ trách
+            var notifyUsers = asset.IsStateSecret
+                ? await db.Users
+                    .Where(u => u.IsActive && u.UserRoles.Any(r => r.RoleCode == SystemRole.INFRA_IT_ADMIN))
+                    .Select(u => u.Id).Distinct().ToListAsync(token)
+                : await db.Users
+                    .Where(u => u.IsActive && (
+                        u.UserRoles.Any(r => r.RoleCode == SystemRole.INFRA_IT_ADMIN)
+                        || (u.UnitId == asset.ManagingUnitId && u.UserRoles.Any(r => r.RoleCode == SystemRole.UNIT_MANAGER))
+                        || (asset.OperatorUserId.HasValue && u.Id == asset.OperatorUserId.Value)
+                        || (asset.CurrentLocation != null && asset.CurrentLocation.CustodianUserId.HasValue && u.Id == asset.CurrentLocation.CustodianUserId.Value)))
+                    .Select(u => u.Id).Distinct().ToListAsync(token);
 
             foreach (var uid in notifyUsers)
             {
@@ -321,13 +532,22 @@ public class OperationsService(
         return MapIncident(inc);
     }
 
-    public async Task<IncidentReportDto> GetIncidentDetailAsync(Guid id, CancellationToken ct = default)
+    public async Task<IncidentReportDto> GetIncidentDetailAsync(
+        Guid id, Guid actorId, Guid? restrictUnitId = null, bool canSeeStateSecret = true, CancellationToken ct = default)
     {
         var inc = await db.IncidentReports
             .Include(i => i.Asset).ThenInclude(a => a.ManagingUnit)
             .Include(i => i.Reporter)
             .FirstOrDefaultAsync(i => i.Id == id, ct)
             ?? throw new DomainException("INCIDENT_NOT_FOUND", "Không tìm thấy báo cáo sự cố.", 404);
+        if (inc.Asset.IsStateSecret && !canSeeStateSecret)
+            throw new DomainException("INCIDENT_NOT_FOUND", "Không tìm thấy báo cáo sự cố.", 404);
+        if (restrictUnitId.HasValue)
+        {
+            var subtree = await catalog.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct);
+            if (!subtree.Contains(inc.Asset.ManagingUnitId) && inc.ReporterId != actorId)
+                throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền xem báo cáo sự cố của đơn vị khác.", 403);
+        }
         return MapIncident(inc);
     }
 
@@ -419,18 +639,42 @@ public class OperationsService(
     }
 
     // ===================== WF-08: KIỂM KÊ QR MỐC 0H00 NGÀY 01/01 (BR-13) =====================
-    public async Task<List<AuditSessionSummaryDto>> ListAuditSessionsAsync(CancellationToken ct = default)
+    public async Task<List<AuditSessionSummaryDto>> ListAuditSessionsAsync(
+        Guid? restrictUnitId = null, bool canSeeStateSecret = true, CancellationToken ct = default)
     {
         var sessions = await db.AuditSessions
             .Include(s => s.ScopeUnit)
-            .Include(s => s.Items)
+            .Include(s => s.Items).ThenInclude(i => i.Asset)
+            .Include(s => s.Items).ThenInclude(i => i.ActualLocation)
             .OrderByDescending(s => s.CreatedAt)
             .ToListAsync(ct);
 
-        return sessions.Select(MapSessionSummary).ToList();
+        HashSet<Guid>? actorSubtree = restrictUnitId.HasValue
+            ? await catalog.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct)
+            : null;
+        var scannerUnits = actorSubtree is null
+            ? null
+            : await GetScannerUnitsAsync(sessions.SelectMany(s => s.Items), ct);
+
+        var result = new List<AuditSessionSummaryDto>();
+        foreach (var s in sessions)
+        {
+            if (restrictUnitId.HasValue && s.ScopeUnitId.HasValue)
+            {
+                var scopeSubtree = await catalog.GetUnitSubtreeIdsAsync(s.ScopeUnitId.Value, ct);
+                if (!actorSubtree!.Contains(s.ScopeUnitId.Value) && !scopeSubtree.Contains(restrictUnitId.Value))
+                    continue;
+            }
+
+            var visibleItems = FilterAuditItemsForScope(s.Items, actorSubtree, canSeeStateSecret, scannerUnits);
+            result.Add(MapSessionSummary(s, visibleItems));
+        }
+
+        return result;
     }
 
-    public async Task<AuditSessionDetailDto> GetAuditSessionDetailAsync(Guid sessionId, CancellationToken ct = default)
+    public async Task<AuditSessionDetailDto> GetAuditSessionDetailAsync(
+        Guid sessionId, Guid? restrictUnitId = null, bool canSeeStateSecret = true, CancellationToken ct = default)
     {
         var session = await db.AuditSessions
             .Include(s => s.ScopeUnit)
@@ -440,12 +684,60 @@ public class OperationsService(
             .FirstOrDefaultAsync(s => s.Id == sessionId, ct)
             ?? throw new DomainException("AUDIT_SESSION_NOT_FOUND", "Không tìm thấy đợt kiểm kê.", 404);
 
-        var items = session.Items
+        HashSet<Guid>? actorSubtree = null;
+        if (restrictUnitId.HasValue)
+        {
+            actorSubtree = await catalog.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct);
+            if (session.ScopeUnitId.HasValue)
+            {
+                var scopeSubtree = await catalog.GetUnitSubtreeIdsAsync(session.ScopeUnitId.Value, ct);
+                if (!actorSubtree.Contains(session.ScopeUnitId.Value) && !scopeSubtree.Contains(restrictUnitId.Value))
+                    throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền truy cập đợt kiểm kê của đơn vị khác.", 403);
+            }
+        }
+
+        var scannerUnits = actorSubtree is null ? null : await GetScannerUnitsAsync(session.Items, ct);
+        var visibleItems = FilterAuditItemsForScope(session.Items, actorSubtree, canSeeStateSecret, scannerUnits);
+        var items = visibleItems
             .OrderBy(i => i.Result)
             .Select(MapAuditItem)
             .ToList();
 
-        return new AuditSessionDetailDto(MapSessionSummary(session), items);
+        return new AuditSessionDetailDto(MapSessionSummary(session, visibleItems), items);
+    }
+
+    private async Task<Dictionary<Guid, Guid>> GetScannerUnitsAsync(IEnumerable<AuditItem> items, CancellationToken ct)
+    {
+        var scannerIds = items
+            .Where(i => i.Asset == null && i.ActualLocation == null && i.ScannedById.HasValue)
+            .Select(i => i.ScannedById!.Value)
+            .Distinct()
+            .ToList();
+        if (scannerIds.Count == 0) return [];
+        return await db.Users
+            .Where(u => scannerIds.Contains(u.Id))
+            .ToDictionaryAsync(u => u.Id, u => u.UnitId, ct);
+    }
+
+    private static bool IsAuditItemInUnitSubtree(
+        AuditItem item, HashSet<Guid> actorSubtree, IReadOnlyDictionary<Guid, Guid>? scannerUnits)
+    {
+        if (item.Asset is not null)
+            return actorSubtree.Contains(item.Asset.ManagingUnitId);
+
+        Guid? surplusUnitId = item.ActualLocation?.UnitId
+            ?? (item.ScannedById.HasValue && scannerUnits is not null && scannerUnits.TryGetValue(item.ScannedById.Value, out var u) ? u : null);
+        return surplusUnitId.HasValue && actorSubtree.Contains(surplusUnitId.Value);
+    }
+
+    private static List<AuditItem> FilterAuditItemsForScope(
+        IEnumerable<AuditItem> items, HashSet<Guid>? actorSubtree, bool canSeeStateSecret,
+        IReadOnlyDictionary<Guid, Guid>? scannerUnits = null)
+    {
+        return items.Where(i =>
+            (canSeeStateSecret || i.Asset == null || !i.Asset.IsStateSecret) &&
+            (actorSubtree == null || IsAuditItemInUnitSubtree(i, actorSubtree, scannerUnits)))
+            .ToList();
     }
 
     public async Task<AuditSessionDetailDto> CreateAuditSessionAsync(Guid actorId, CreateAuditSessionRequest req, CancellationToken ct = default)
@@ -497,13 +789,29 @@ public class OperationsService(
             await db.SaveChangesAsync(token);
         }, ct);
 
-        return await GetAuditSessionDetailAsync(session.Id, ct);
+        return await GetAuditSessionDetailAsync(session.Id, null, true, ct);
     }
 
-    public async Task<ScanAuditResponse> ScanAuditQrAsync(Guid scannerId, Guid sessionId, ScanAuditQrRequest req, CancellationToken ct = default)
+    public async Task<ScanAuditResponse> ScanAuditQrAsync(
+        Guid scannerId, Guid? restrictUnitId, bool canSeeStateSecret, Guid sessionId, ScanAuditQrRequest req, CancellationToken ct = default)
     {
-        var session = await db.AuditSessions.Include(s => s.Items).FirstOrDefaultAsync(s => s.Id == sessionId, ct)
+        var session = await db.AuditSessions
+            .Include(s => s.Items).ThenInclude(i => i.Asset)
+            .Include(s => s.Items).ThenInclude(i => i.ActualLocation)
+            .FirstOrDefaultAsync(s => s.Id == sessionId, ct)
             ?? throw new DomainException("AUDIT_SESSION_NOT_FOUND", "Không tìm thấy đợt kiểm kê.", 404);
+
+        HashSet<Guid>? actorSubtree = null;
+        if (restrictUnitId.HasValue)
+        {
+            actorSubtree = await catalog.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct);
+            if (session.ScopeUnitId.HasValue)
+            {
+                var scopeSubtree = await catalog.GetUnitSubtreeIdsAsync(session.ScopeUnitId.Value, ct);
+                if (!actorSubtree.Contains(session.ScopeUnitId.Value) && !scopeSubtree.Contains(restrictUnitId.Value))
+                    throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền quét kiểm kê cho đợt của đơn vị khác.", 403);
+            }
+        }
 
         if (session.Status == AuditSessionStatus.CLOSED)
             throw new DomainException("AUDIT_CLOSED", "Đợt kiểm kê đã đóng, không thể quét thêm.", 422);
@@ -518,6 +826,12 @@ public class OperationsService(
         var asset = candidateAssets.FirstOrDefault(a =>
             string.Equals(a.QrCode, qr, StringComparison.OrdinalIgnoreCase) ||
             string.Equals(a.AssetCode, qr, StringComparison.OrdinalIgnoreCase));
+
+        if (asset is not null && asset.IsStateSecret && !canSeeStateSecret)
+            asset = null; // Uniform unknown-code handling: prevents 200-vs-404 state-secret existence oracle (S2/BR-11)
+
+        if (asset is not null && actorSubtree is not null && !actorSubtree.Contains(asset.ManagingUnitId))
+            throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền quét kiểm kê tài sản thuộc đơn vị khác.", 403);
 
         AuditItem item;
         string msg;
@@ -583,8 +897,15 @@ public class OperationsService(
         var loaded = await db.AuditItems
             .Include(i => i.Asset).Include(i => i.ExpectedLocation).Include(i => i.ActualLocation)
             .FirstAsync(i => i.Id == item.Id, ct);
-        var matched = await db.AuditItems.CountAsync(i => i.SessionId == sessionId && i.Result == AuditResult.MATCHED, ct);
-        var total = await db.AuditItems.CountAsync(i => i.SessionId == sessionId, ct);
+        var sessionItemsAfter = await db.AuditItems
+            .Include(i => i.Asset)
+            .Include(i => i.ActualLocation)
+            .Where(i => i.SessionId == sessionId)
+            .ToListAsync(ct);
+        var scannerUnitsAfter = actorSubtree is null ? null : await GetScannerUnitsAsync(sessionItemsAfter, ct);
+        var visibleAfter = FilterAuditItemsForScope(sessionItemsAfter, actorSubtree, canSeeStateSecret, scannerUnitsAfter);
+        var matched = visibleAfter.Count(i => i.Result == AuditResult.MATCHED);
+        var total = visibleAfter.Count;
 
         return new ScanAuditResponse(MapAuditItem(loaded), matched, total, msg);
     }
@@ -610,7 +931,7 @@ public class OperationsService(
             await db.SaveChangesAsync(token);
         }, ct);
 
-        return await GetAuditSessionDetailAsync(sessionId, ct);
+        return await GetAuditSessionDetailAsync(sessionId, null, true, ct);
     }
 
     /// <summary>
@@ -655,10 +976,26 @@ public class OperationsService(
     /// NTU HDSD: Nhập kiểm kê nhanh NHIỀU phiên bản tài sản cùng lúc (Có / Hư hỏng / Thiếu + Ghi chú kiểm kê).
     /// </summary>
     public async Task<BulkUpdateAuditItemsResult> BulkUpdateAuditItemsAsync(
-        Guid actorId, Guid sessionId, BulkUpdateAuditItemsRequest req, CancellationToken ct = default)
+        Guid actorId, Guid? restrictUnitId, bool canSeeStateSecret, Guid sessionId, BulkUpdateAuditItemsRequest req, CancellationToken ct = default)
     {
-        var session = await db.AuditSessions.Include(s => s.Items).FirstOrDefaultAsync(s => s.Id == sessionId, ct)
+        var session = await db.AuditSessions
+            .Include(s => s.Items).ThenInclude(i => i.Asset)
+            .Include(s => s.Items).ThenInclude(i => i.ActualLocation)
+            .FirstOrDefaultAsync(s => s.Id == sessionId, ct)
             ?? throw new DomainException("AUDIT_SESSION_NOT_FOUND", "Không tìm thấy đợt kiểm kê.", 404);
+
+        HashSet<Guid>? actorSubtree = null;
+        if (restrictUnitId.HasValue)
+        {
+            actorSubtree = await catalog.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct);
+            if (session.ScopeUnitId.HasValue)
+            {
+                var scopeSubtree = await catalog.GetUnitSubtreeIdsAsync(session.ScopeUnitId.Value, ct);
+                if (!actorSubtree.Contains(session.ScopeUnitId.Value) && !scopeSubtree.Contains(restrictUnitId.Value))
+                    throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền cập nhật kiểm kê của đơn vị khác.", 403);
+            }
+        }
+
         if (session.Status == AuditSessionStatus.CLOSED)
             throw new DomainException("AUDIT_CLOSED", "Đợt kiểm kê đã đóng, không thể cập nhật.", 422);
 
@@ -670,6 +1007,14 @@ public class OperationsService(
             throw new DomainException("AUDIT_INVALID_RESULT", "Kết quả kiểm kê phải khác PENDING.", 400);
 
         var targets = session.Items.Where(i => idSet.Contains(i.Id)).ToList();
+        if (targets.Any(i => i.Asset != null && i.Asset.IsStateSecret && !canSeeStateSecret))
+            throw new DomainException("AUDIT_ITEM_NOT_FOUND", "Không tìm thấy dòng kiểm kê.", 404);
+        if (actorSubtree is not null)
+        {
+            var scannerUnits = await GetScannerUnitsAsync(targets, ct);
+            if (targets.Any(i => !IsAuditItemInUnitSubtree(i, actorSubtree, scannerUnits)))
+                throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Một hoặc nhiều tài sản được chọn không thuộc phạm vi đơn vị của bạn.", 403);
+        }
         if (targets.Any(i => i.AdjustmentStatus == AdjustmentStatus.APPROVED_APPLIED))
             throw new DomainException("AUDIT_ITEM_APPLIED", "Không thể cập nhật dòng kiểm kê đã được duyệt điều chỉnh ghi tăng/giảm.", 422);
         var noteText = string.IsNullOrWhiteSpace(req.Note) ? null : req.Note.Trim();
@@ -696,7 +1041,7 @@ public class OperationsService(
             await db.SaveChangesAsync(token);
         }, ct);
 
-        var detail = await GetAuditSessionDetailAsync(sessionId, ct);
+        var detail = await GetAuditSessionDetailAsync(sessionId, restrictUnitId, canSeeStateSecret, ct);
         return new BulkUpdateAuditItemsResult(targets.Count, detail);
     }
 
@@ -719,7 +1064,7 @@ public class OperationsService(
             await db.SaveChangesAsync(token);
         }, ct);
 
-        return await GetAuditSessionDetailAsync(id, ct);
+        return await GetAuditSessionDetailAsync(id, null, true, ct);
     }
 
     public async Task<AuditSessionDetailDto> CloseAuditSessionAsync(Guid actorId, Guid sessionId, CancellationToken ct = default)
@@ -750,7 +1095,7 @@ public class OperationsService(
                 await db.SaveChangesAsync(token);
             }, ct);
 
-            return await GetAuditSessionDetailAsync(sessionId, ct);
+            return await GetAuditSessionDetailAsync(sessionId, null, true, ct);
         }
         finally
         {
@@ -776,9 +1121,16 @@ public class OperationsService(
     }
 
     // ===================== WF-09: NHẬT KÝ SỬ DỤNG & CỔNG RA/VÀO =====================
-    public async Task<List<AssetUsageLogDto>> ListUsageLogsAsync(Guid? assetId, CancellationToken ct = default)
+    public async Task<List<AssetUsageLogDto>> ListUsageLogsAsync(
+        Guid? assetId, Guid? restrictUnitId = null, bool canSeeStateSecret = true, CancellationToken ct = default)
     {
         var q = db.AssetUsageLogs.Include(x => x.Asset).Include(x => x.LoggedBy).AsQueryable();
+        if (!canSeeStateSecret) q = q.Where(x => !x.Asset.IsStateSecret);
+        if (restrictUnitId.HasValue)
+        {
+            var subtree = await catalog.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct);
+            q = q.Where(x => subtree.Contains(x.Asset.ManagingUnitId));
+        }
         if (assetId.HasValue) q = q.Where(x => x.AssetId == assetId.Value);
         var list = await q.OrderByDescending(x => x.UsageDate).Take(100).ToListAsync(ct);
         return list.Select(x => new AssetUsageLogDto(
@@ -786,10 +1138,19 @@ public class OperationsService(
             x.LoggedBy.FullName, x.UsageDate, x.HoursUsed, x.SessionCount, x.Note)).ToList();
     }
 
-    public async Task<AssetUsageLogDto> CreateUsageLogAsync(Guid actorId, CreateUsageLogRequest req, CancellationToken ct = default)
+    public async Task<AssetUsageLogDto> CreateUsageLogAsync(
+        Guid actorId, Guid? restrictUnitId, bool canSeeStateSecret, CreateUsageLogRequest req, CancellationToken ct = default)
     {
         var asset = await db.Assets.FirstOrDefaultAsync(a => a.Id == req.AssetId, ct)
             ?? throw new DomainException("ASSET_NOT_FOUND", "Không tìm thấy tài sản.", 404);
+        if (asset.IsStateSecret && !canSeeStateSecret)
+            throw new DomainException("ASSET_NOT_FOUND", "Không tìm thấy tài sản.", 404);
+        if (restrictUnitId.HasValue)
+        {
+            var subtree = await catalog.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct);
+            if (!subtree.Contains(asset.ManagingUnitId))
+                throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn chỉ được ghi nhật ký sử dụng cho thiết bị thuộc đơn vị mình.", 403);
+        }
         var user = await db.Users.FirstAsync(u => u.Id == actorId, ct);
 
         var log = new AssetUsageLog
@@ -807,10 +1168,19 @@ public class OperationsService(
         return new AssetUsageLogDto(log.Id, asset.Id, asset.AssetCode, asset.Name, user.FullName, log.UsageDate, log.HoursUsed, log.SessionCount, log.Note);
     }
 
-    public async Task<AssetUsageLogDto> GetUsageLogDetailAsync(Guid id, CancellationToken ct = default)
+    public async Task<AssetUsageLogDto> GetUsageLogDetailAsync(
+        Guid id, Guid? restrictUnitId = null, bool canSeeStateSecret = true, CancellationToken ct = default)
     {
         var x = await db.AssetUsageLogs.Include(l => l.Asset).Include(l => l.LoggedBy).FirstOrDefaultAsync(l => l.Id == id, ct)
             ?? throw new DomainException("USAGE_LOG_NOT_FOUND", "Không tìm thấy nhật ký sử dụng.", 404);
+        if (x.Asset.IsStateSecret && !canSeeStateSecret)
+            throw new DomainException("USAGE_LOG_NOT_FOUND", "Không tìm thấy nhật ký sử dụng.", 404);
+        if (restrictUnitId.HasValue)
+        {
+            var subtree = await catalog.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct);
+            if (!subtree.Contains(x.Asset.ManagingUnitId))
+                throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền xem nhật ký sử dụng của đơn vị khác.", 403);
+        }
         return new AssetUsageLogDto(x.Id, x.AssetId, x.Asset.AssetCode, x.Asset.Name, x.LoggedBy.FullName, x.UsageDate, x.HoursUsed, x.SessionCount, x.Note);
     }
 
@@ -860,11 +1230,19 @@ public class OperationsService(
             .ToListAsync(ct);
     }
 
-    public async Task<List<GatePassLogDto>> ListGatePassesAsync(CancellationToken ct = default)
+    public async Task<List<GatePassLogDto>> ListGatePassesAsync(
+        Guid actorId, Guid? restrictUnitId = null, bool canSeeStateSecret = true, CancellationToken ct = default)
     {
-        var list = await db.GatePassLogs
+        var query = db.GatePassLogs
             .Include(g => g.Asset).Include(g => g.CarrierUser).Include(g => g.SecurityUser)
-            .OrderByDescending(g => g.CheckedOutAt).Take(100).ToListAsync(ct);
+            .AsQueryable();
+        if (!canSeeStateSecret) query = query.Where(g => !g.Asset.IsStateSecret);
+        if (restrictUnitId.HasValue)
+        {
+            var subtree = await catalog.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct);
+            query = query.Where(g => subtree.Contains(g.Asset.ManagingUnitId) || g.CarrierUserId == actorId);
+        }
+        var list = await query.OrderByDescending(g => g.CheckedOutAt).Take(100).ToListAsync(ct);
         return list.Select(g => new GatePassLogDto(
             g.Id, g.AssetId, g.Asset.AssetCode, g.Asset.Name,
             g.CarrierUser.FullName, g.SecurityUser.FullName, g.Purpose, g.CheckedOutAt, g.ReturnedAt)).ToList();
@@ -921,11 +1299,20 @@ public class OperationsService(
             log.CarrierUser.FullName, log.SecurityUser.FullName, log.Purpose, log.CheckedOutAt, log.ReturnedAt);
     }
 
-    public async Task<GatePassLogDto> GetGatePassDetailAsync(Guid id, CancellationToken ct = default)
+    public async Task<GatePassLogDto> GetGatePassDetailAsync(
+        Guid id, Guid actorId, Guid? restrictUnitId = null, bool canSeeStateSecret = true, CancellationToken ct = default)
     {
         var g = await db.GatePassLogs.Include(x => x.Asset).Include(x => x.CarrierUser).Include(x => x.SecurityUser)
             .FirstOrDefaultAsync(x => x.Id == id, ct)
             ?? throw new DomainException("GATE_PASS_NOT_FOUND", "Không tìm thấy phiếu ra cổng.", 404);
+        if (g.Asset.IsStateSecret && !canSeeStateSecret)
+            throw new DomainException("GATE_PASS_NOT_FOUND", "Không tìm thấy phiếu ra cổng.", 404);
+        if (restrictUnitId.HasValue)
+        {
+            var subtree = await catalog.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct);
+            if (!subtree.Contains(g.Asset.ManagingUnitId) && g.CarrierUserId != actorId)
+                throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền xem phiếu ra cổng của đơn vị khác.", 403);
+        }
         return new GatePassLogDto(g.Id, g.AssetId, g.Asset.AssetCode, g.Asset.Name,
             g.CarrierUser.FullName, g.SecurityUser.FullName, g.Purpose, g.CheckedOutAt, g.ReturnedAt);
     }
@@ -967,9 +1354,17 @@ public class OperationsService(
     }
 
     // ===================== HỒ SƠ KHAI THÁC / CHO THUÊ (BR-05, BR-10, BR-12, BR-18) =====================
-    public async Task<List<ExploitationContractDto>> ListContractsAsync(CancellationToken ct = default)
+    public async Task<List<ExploitationContractDto>> ListContractsAsync(
+        Guid? restrictUnitId = null, bool canSeeStateSecret = true, CancellationToken ct = default)
     {
-        var list = await db.ExploitationContracts.Include(c => c.Asset).OrderByDescending(c => c.CreatedAt).ToListAsync(ct);
+        var query = db.ExploitationContracts.Include(c => c.Asset).AsQueryable();
+        if (!canSeeStateSecret) query = query.Where(c => !c.Asset.IsStateSecret);
+        if (restrictUnitId.HasValue)
+        {
+            var subtree = await catalog.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct);
+            query = query.Where(c => subtree.Contains(c.Asset.ManagingUnitId));
+        }
+        var list = await query.OrderByDescending(c => c.CreatedAt).ToListAsync(ct);
         return list.Select(MapContract).ToList();
     }
 
@@ -1077,10 +1472,19 @@ public class OperationsService(
         return MapContract(c);
     }
 
-    public async Task<ExploitationContractDto> GetContractDetailAsync(Guid id, CancellationToken ct = default)
+    public async Task<ExploitationContractDto> GetContractDetailAsync(
+        Guid id, Guid? restrictUnitId = null, bool canSeeStateSecret = true, CancellationToken ct = default)
     {
         var c = await db.ExploitationContracts.Include(x => x.Asset).FirstOrDefaultAsync(x => x.Id == id, ct)
             ?? throw new DomainException("CONTRACT_NOT_FOUND", "Không tìm thấy hợp đồng khai thác.", 404);
+        if (c.Asset.IsStateSecret && !canSeeStateSecret)
+            throw new DomainException("CONTRACT_NOT_FOUND", "Không tìm thấy hợp đồng khai thác.", 404);
+        if (restrictUnitId.HasValue)
+        {
+            var subtree = await catalog.GetUnitSubtreeIdsAsync(restrictUnitId.Value, ct);
+            if (!subtree.Contains(c.Asset.ManagingUnitId))
+                throw new DomainException("UNIT_SCOPE_FORBIDDEN", "Bạn không có quyền xem hợp đồng khai thác của đơn vị khác.", 403);
+        }
         return MapContract(c);
     }
 
@@ -1204,6 +1608,7 @@ public class OperationsService(
         var t = await db.MaintenanceTickets
             .Include(x => x.Asset).ThenInclude(a => a.ManagingUnit)
             .Include(x => x.ReportedBy)
+            .Include(x => x.AssignedTechnician)
             .FirstAsync(x => x.Id == id, ct);
         var totalCost = await db.MaintenanceTickets.Where(x => x.AssetId == t.AssetId).SumAsync(x => x.ActualCost, ct);
         return MapTicket(t, totalCost);
@@ -1217,7 +1622,9 @@ public class OperationsService(
         return new(t.Id, t.FormCode, t.AssetId, t.Asset.AssetCode, t.Asset.Name, t.Asset.ManagingUnit.Name,
             t.MaintenanceType, t.IssueDescription, t.ResolutionNote, t.ActualCost,
             t.IsRecoveryInitiative, t.IsUnrepairable, t.Status, t.ReportedBy.FullName,
-            ineffective, t.CreatedAt, t.CompletedAt);
+            ineffective, t.CreatedAt, t.CompletedAt,
+            t.AssignedTechnicianId, t.AssignedTechnician?.FullName,
+            t.TechnicianReportNote, t.TechnicianSuggestsUnrepairable, t.TechnicianSubmittedAt);
     }
 
     private static string? ValidateSafePhotoUrl(string? url)
@@ -1238,16 +1645,19 @@ public class OperationsService(
             i.IsForceMajeure, i.CompensationType, i.CompensationAmount, i.ReplacementAssetId,
             i.ResolutionNote, i.Status, i.CreatedAt, i.ResolvedAt);
 
-    private static AuditSessionSummaryDto MapSessionSummary(AuditSession s) =>
-        new(s.Id, s.SessionCode, s.Title, s.SessionType, s.CutoffTimestamp,
+    private static AuditSessionSummaryDto MapSessionSummary(AuditSession s, ICollection<AuditItem>? scopedItems = null)
+    {
+        var items = scopedItems ?? s.Items;
+        return new(s.Id, s.SessionCode, s.Title, s.SessionType, s.CutoffTimestamp,
             s.ScopeUnit?.Name ?? "Toàn Trường Đại học Nha Trang", s.Status,
-            s.Items.Count,
-            s.Items.Count(i => i.Result == AuditResult.MATCHED),
-            s.Items.Count(i => i.Result == AuditResult.WRONG_LOCATION),
-            s.Items.Count(i => i.Result == AuditResult.BROKEN),
-            s.Items.Count(i => i.Result == AuditResult.MISSING),
-            s.Items.Count(i => i.Result == AuditResult.SURPLUS),
-            s.Items.Count(i => i.Result == AuditResult.PENDING));
+            items.Count,
+            items.Count(i => i.Result == AuditResult.MATCHED),
+            items.Count(i => i.Result == AuditResult.WRONG_LOCATION),
+            items.Count(i => i.Result == AuditResult.BROKEN),
+            items.Count(i => i.Result == AuditResult.MISSING),
+            items.Count(i => i.Result == AuditResult.SURPLUS),
+            items.Count(i => i.Result == AuditResult.PENDING));
+    }
 
     private static AuditItemDto MapAuditItem(AuditItem i) =>
         new(i.Id, i.AssetId,

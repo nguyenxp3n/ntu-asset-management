@@ -21,10 +21,18 @@ public class MaintenanceTicket : BaseEntity
     public bool IsUnrepairable { get; set; }
     public WorkflowStatus Status { get; set; } = WorkflowStatus.PENDING_REVIEW;
     public Guid? HandledByHtId { get; set; }
+
+    /// <summary>Option 3 (SoD): Kỹ thuật viên được Phòng HT&amp;CNTT phân công trực tiếp thực hiện sửa chữa/bảo trì.</summary>
+    public Guid? AssignedTechnicianId { get; set; }
+    public string? TechnicianReportNote { get; set; }
+    public bool TechnicianSuggestsUnrepairable { get; set; }
+    public DateTimeOffset? TechnicianSubmittedAt { get; set; }
+
     public DateTimeOffset? CompletedAt { get; set; }
 
     public Asset Asset { get; set; } = null!;
     public User ReportedBy { get; set; } = null!;
+    public User? AssignedTechnician { get; set; }
 }
 
 /// <summary>

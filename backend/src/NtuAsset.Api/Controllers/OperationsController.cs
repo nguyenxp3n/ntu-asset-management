@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using NtuAsset.Api.Security;
 using NtuAsset.Application.DTOs;
 using NtuAsset.Application.Interfaces;
@@ -15,19 +16,40 @@ public class OperationsController(OperationsService ops, IExportDocumentService 
 {
     private bool IsInfraAdmin() => User.GetRoles().Contains(SystemRole.INFRA_IT_ADMIN);
 
+    private bool CanSeeStateSecret()
+    {
+        var roles = User.GetRoles();
+        return roles.Contains(SystemRole.INFRA_IT_ADMIN)
+            || roles.Contains(SystemRole.RECTOR)
+            || roles.Contains(SystemRole.FINANCE_STAFF);
+    }
+
+    private bool CanReadAllOperations()
+        => CanSeeStateSecret() || User.GetRoles().Contains(SystemRole.AUDITOR);
+
+    private bool CanReadAllAuditSessions()
+        => CanReadAllOperations() || User.GetRoles().Contains(SystemRole.LAB_COORD);
+
+    private bool CanReadAllGatePasses()
+        => CanReadAllOperations() || User.GetRoles().Contains(SystemRole.GATE_SECURITY);
+
+    private Guid? GetOpsRestrictUnitId() => CanReadAllOperations() ? null : User.GetUnitId();
+    private Guid? GetAuditRestrictUnitId() => CanReadAllAuditSessions() ? null : User.GetUnitId();
+    private Guid? GetWriteRestrictUnitId() => CanSeeStateSecret() ? null : User.GetUnitId();
+
     // === WF-03: Bảo trì / Sửa chữa (01/BTBDSC) ===
     [HttpGet("maintenance-tickets")]
     public async Task<ActionResult<List<MaintenanceTicketDto>>> ListMaintenance(CancellationToken ct)
-        => Ok(await ops.ListMaintenanceAsync(ct));
+        => Ok(await ops.ListMaintenanceAsync(User.GetUserId(), GetOpsRestrictUnitId(), CanSeeStateSecret(), ct));
 
     [HttpGet("maintenance-tickets/{id:guid}")]
     public async Task<ActionResult<MaintenanceTicketDto>> GetMaintenance(Guid id, CancellationToken ct)
-        => Ok(await ops.GetMaintenanceDetailAsync(id, ct));
+        => Ok(await ops.GetMaintenanceDetailAsync(id, User.GetUserId(), GetOpsRestrictUnitId(), CanSeeStateSecret(), ct));
 
     [HttpPost("maintenance-tickets")]
     [Authorize(Policy = PolicyNames.OperationalStaff)]
     public async Task<ActionResult<MaintenanceTicketDto>> CreateMaintenance([FromBody] CreateMaintenanceRequest req, CancellationToken ct)
-        => Created("", await ops.CreateMaintenanceAsync(User.GetUserId(), req, ct));
+        => Created("", await ops.CreateMaintenanceAsync(User.GetUserId(), GetWriteRestrictUnitId(), CanSeeStateSecret(), req, ct));
 
     [HttpPut("maintenance-tickets/{id:guid}")]
     [Authorize(Policy = PolicyNames.OperationalStaff)]
@@ -42,10 +64,28 @@ public class OperationsController(OperationsService ops, IExportDocumentService 
         return NoContent();
     }
 
+    [HttpGet("maintenance-tickets/technicians")]
+    [Authorize(Policy = PolicyNames.AdminOnly)]
+    public async Task<ActionResult<List<AssignableUserDto>>> ListMaintenanceTechnicians(CancellationToken ct)
+        => Ok(await ops.ListMaintenanceTechniciansAsync(ct));
+
     [HttpPost("maintenance-tickets/{id:guid}/accept")]
     [Authorize(Policy = PolicyNames.AdminOnly)]
-    public async Task<ActionResult<MaintenanceTicketDto>> AcceptMaintenance(Guid id, CancellationToken ct)
-        => Ok(await ops.AcceptMaintenanceAsync(User.GetUserId(), id, ct));
+    public async Task<ActionResult<MaintenanceTicketDto>> AcceptMaintenance(
+        Guid id, [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] AcceptMaintenanceRequest? req, CancellationToken ct)
+        => Ok(await ops.AcceptMaintenanceAsync(User.GetUserId(), id, req?.AssignedTechnicianId, ct));
+
+    [HttpPost("maintenance-tickets/{id:guid}/assign")]
+    [Authorize(Policy = PolicyNames.AdminOnly)]
+    public async Task<ActionResult<MaintenanceTicketDto>> AssignMaintenanceTechnician(
+        Guid id, [FromBody] AssignMaintenanceTechnicianRequest req, CancellationToken ct)
+        => Ok(await ops.AssignMaintenanceTechnicianAsync(User.GetUserId(), id, req.AssignedTechnicianId, ct));
+
+    [HttpPost("maintenance-tickets/{id:guid}/technician-submit")]
+    [Authorize(Policy = PolicyNames.MaintenanceExecutor)]
+    public async Task<ActionResult<MaintenanceTicketDto>> SubmitTechnicianMaintenance(
+        Guid id, [FromBody] SubmitTechnicianMaintenanceRequest req, CancellationToken ct)
+        => Ok(await ops.SubmitTechnicianReportAsync(User.GetUserId(), IsInfraAdmin(), CanSeeStateSecret(), id, req, ct));
 
     [HttpPost("maintenance-tickets/{id:guid}/complete")]
     [Authorize(Policy = PolicyNames.AdminOnly)]
@@ -55,7 +95,7 @@ public class OperationsController(OperationsService ops, IExportDocumentService 
     [HttpGet("maintenance-tickets/{id:guid}/pdf")]
     public async Task<IActionResult> ExportMaintenancePdf(Guid id, CancellationToken ct)
     {
-        var t = await ops.GetMaintenanceDetailAsync(id, ct);
+        var t = await ops.GetMaintenanceDetailAsync(id, User.GetUserId(), GetOpsRestrictUnitId(), CanSeeStateSecret(), ct);
         var pdf = exporter.ExportMaintenanceForm01Pdf(
             t.FormCode, t.AssetCode, t.AssetName, t.ManagingUnitName,
             t.ReportedByName, t.IssueDescription, t.ActualCost, t.Status.ToString(), t.CreatedAt);
@@ -65,16 +105,16 @@ public class OperationsController(OperationsService ops, IExportDocumentService 
     // === WF-07: Báo sự cố QR xuyên đơn vị (BR-19, BR-20) ===
     [HttpGet("incidents")]
     public async Task<ActionResult<List<IncidentReportDto>>> ListIncidents(CancellationToken ct)
-        => Ok(await ops.ListIncidentsAsync(ct));
+        => Ok(await ops.ListIncidentsAsync(User.GetUserId(), GetOpsRestrictUnitId(), CanSeeStateSecret(), ct));
 
     [HttpGet("incidents/{id:guid}")]
     public async Task<ActionResult<IncidentReportDto>> GetIncident(Guid id, CancellationToken ct)
-        => Ok(await ops.GetIncidentDetailAsync(id, ct));
+        => Ok(await ops.GetIncidentDetailAsync(id, User.GetUserId(), GetOpsRestrictUnitId(), CanSeeStateSecret(), ct));
 
     [HttpPost("incidents")]
     [Authorize(Policy = PolicyNames.OperationalStaff)]
     public async Task<ActionResult<IncidentReportDto>> ReportIncident([FromBody] CreateIncidentRequest req, CancellationToken ct)
-        => Created("", await ops.ReportIncidentAsync(User.GetUserId(), User.GetUnitId(), req, ct));
+        => Created("", await ops.ReportIncidentAsync(User.GetUserId(), User.GetUnitId(), req, CanSeeStateSecret(), ct));
 
     [HttpPut("incidents/{id:guid}")]
     [Authorize(Policy = PolicyNames.OperationalStaff)]
@@ -97,11 +137,11 @@ public class OperationsController(OperationsService ops, IExportDocumentService 
     // === WF-08: Kiểm kê QR mốc 0h00 ngày 01/01 (BR-13) ===
     [HttpGet("audit-sessions")]
     public async Task<ActionResult<List<AuditSessionSummaryDto>>> ListAuditSessions(CancellationToken ct)
-        => Ok(await ops.ListAuditSessionsAsync(ct));
+        => Ok(await ops.ListAuditSessionsAsync(GetAuditRestrictUnitId(), CanSeeStateSecret(), ct));
 
     [HttpGet("audit-sessions/{id:guid}")]
     public async Task<ActionResult<AuditSessionDetailDto>> GetAuditSession(Guid id, CancellationToken ct)
-        => Ok(await ops.GetAuditSessionDetailAsync(id, ct));
+        => Ok(await ops.GetAuditSessionDetailAsync(id, GetAuditRestrictUnitId(), CanSeeStateSecret(), ct));
 
     [HttpPost("audit-sessions")]
     [Authorize(Policy = PolicyNames.AdminOnly)]
@@ -122,14 +162,14 @@ public class OperationsController(OperationsService ops, IExportDocumentService 
     }
 
     [HttpPost("audit-sessions/{id:guid}/scan")]
-    [Authorize(Policy = PolicyNames.OperationalStaff)]
+    [Authorize(Policy = PolicyNames.AuditOperator)]
     public async Task<ActionResult<ScanAuditResponse>> ScanAuditQr(Guid id, [FromBody] ScanAuditQrRequest req, CancellationToken ct)
-        => Ok(await ops.ScanAuditQrAsync(User.GetUserId(), id, req, ct));
+        => Ok(await ops.ScanAuditQrAsync(User.GetUserId(), GetWriteRestrictUnitId(), CanSeeStateSecret(), id, req, ct));
 
     [HttpPost("audit-sessions/{id:guid}/bulk-update")]
-    [Authorize(Policy = PolicyNames.OperationalStaff)]
+    [Authorize(Policy = PolicyNames.AuditOperator)]
     public async Task<ActionResult<BulkUpdateAuditItemsResult>> BulkUpdateAudit(Guid id, [FromBody] BulkUpdateAuditItemsRequest req, CancellationToken ct)
-        => Ok(await ops.BulkUpdateAuditItemsAsync(User.GetUserId(), id, req, ct));
+        => Ok(await ops.BulkUpdateAuditItemsAsync(User.GetUserId(), GetWriteRestrictUnitId(), CanSeeStateSecret(), id, req, ct));
 
     [HttpPost("audit-sessions/{id:guid}/reconcile")]
     [Authorize(Policy = PolicyNames.FinanceOrAdmin)]
@@ -149,7 +189,7 @@ public class OperationsController(OperationsService ops, IExportDocumentService 
     [HttpGet("audit-sessions/{id:guid}/pdf")]
     public async Task<IActionResult> ExportAuditPdf(Guid id, CancellationToken ct)
     {
-        var detail = await ops.GetAuditSessionDetailAsync(id, ct);
+        var detail = await ops.GetAuditSessionDetailAsync(id, GetAuditRestrictUnitId(), CanSeeStateSecret(), ct);
         var s = detail.Summary;
         var rows = detail.Items.Select(i => (
             i.AssetCode, i.AssetName, i.ExpectedLocationName ?? "—", i.Result.ToString(), i.Note ?? "")).ToList();
@@ -162,7 +202,7 @@ public class OperationsController(OperationsService ops, IExportDocumentService 
     [HttpGet("audit-sessions/{id:guid}/excel")]
     public async Task<IActionResult> ExportAuditExcel(Guid id, CancellationToken ct)
     {
-        var detail = await ops.GetAuditSessionDetailAsync(id, ct);
+        var detail = await ops.GetAuditSessionDetailAsync(id, GetAuditRestrictUnitId(), CanSeeStateSecret(), ct);
         var s = detail.Summary;
         var rows = detail.Items.Select(i => (
             i.AssetCode,
@@ -184,16 +224,16 @@ public class OperationsController(OperationsService ops, IExportDocumentService 
     // === WF-09: Nhật ký sử dụng & Kiểm soát cổng ===
     [HttpGet("usage-logs")]
     public async Task<ActionResult<List<AssetUsageLogDto>>> ListUsageLogs([FromQuery] Guid? assetId, CancellationToken ct)
-        => Ok(await ops.ListUsageLogsAsync(assetId, ct));
+        => Ok(await ops.ListUsageLogsAsync(assetId, GetOpsRestrictUnitId(), CanSeeStateSecret(), ct));
 
     [HttpGet("usage-logs/{id:guid}")]
     public async Task<ActionResult<AssetUsageLogDto>> GetUsageLog(Guid id, CancellationToken ct)
-        => Ok(await ops.GetUsageLogDetailAsync(id, ct));
+        => Ok(await ops.GetUsageLogDetailAsync(id, GetOpsRestrictUnitId(), CanSeeStateSecret(), ct));
 
     [HttpPost("usage-logs")]
     [Authorize(Policy = PolicyNames.OperationalStaff)]
     public async Task<ActionResult<AssetUsageLogDto>> CreateUsageLog([FromBody] CreateUsageLogRequest req, CancellationToken ct)
-        => Created("", await ops.CreateUsageLogAsync(User.GetUserId(), req, ct));
+        => Created("", await ops.CreateUsageLogAsync(User.GetUserId(), GetWriteRestrictUnitId(), CanSeeStateSecret(), req, ct));
 
     [HttpPut("usage-logs/{id:guid}")]
     [Authorize(Policy = PolicyNames.OperationalStaff)]
@@ -215,11 +255,11 @@ public class OperationsController(OperationsService ops, IExportDocumentService 
 
     [HttpGet("gate-passes")]
     public async Task<ActionResult<List<GatePassLogDto>>> ListGatePasses(CancellationToken ct)
-        => Ok(await ops.ListGatePassesAsync(ct));
+        => Ok(await ops.ListGatePassesAsync(User.GetUserId(), CanReadAllGatePasses() ? null : User.GetUnitId(), CanSeeStateSecret(), ct));
 
     [HttpGet("gate-passes/{id:guid}")]
     public async Task<ActionResult<GatePassLogDto>> GetGatePass(Guid id, CancellationToken ct)
-        => Ok(await ops.GetGatePassDetailAsync(id, ct));
+        => Ok(await ops.GetGatePassDetailAsync(id, User.GetUserId(), CanReadAllGatePasses() ? null : User.GetUnitId(), CanSeeStateSecret(), ct));
 
     [HttpPost("gate-passes/check-out")]
     [Authorize(Policy = PolicyNames.GateSecurityOrAdmin)]
@@ -247,11 +287,11 @@ public class OperationsController(OperationsService ops, IExportDocumentService 
     // === Hợp đồng Cho thuê / Liên kết (BR-05, BR-10, BR-12, BR-18) ===
     [HttpGet("exploitation-contracts")]
     public async Task<ActionResult<List<ExploitationContractDto>>> ListContracts(CancellationToken ct)
-        => Ok(await ops.ListContractsAsync(ct));
+        => Ok(await ops.ListContractsAsync(GetOpsRestrictUnitId(), CanSeeStateSecret(), ct));
 
     [HttpGet("exploitation-contracts/{id:guid}")]
     public async Task<ActionResult<ExploitationContractDto>> GetContract(Guid id, CancellationToken ct)
-        => Ok(await ops.GetContractDetailAsync(id, ct));
+        => Ok(await ops.GetContractDetailAsync(id, GetOpsRestrictUnitId(), CanSeeStateSecret(), ct));
 
     [HttpPost("exploitation-contracts")]
     [Authorize(Policy = PolicyNames.AdminOrRector)]

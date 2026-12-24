@@ -75,6 +75,9 @@ public static class PolicyNames
     public const string AdminOrRector = "AdminOrRector";
     public const string FinanceOrAdmin = "FinanceOrAdmin";
     public const string UnitManagerOrAdmin = "UnitManagerOrAdmin";
+    public const string UnitAssetOperator = "UnitAssetOperator";
+    public const string AuditOperator = "AuditOperator";
+    public const string MaintenanceExecutor = "MaintenanceExecutor";
     public const string AuditViewer = "AuditViewer";
     public const string GateSecurityOrAdmin = "GateSecurityOrAdmin";
     public const string OperationalStaff = "OperationalStaff";

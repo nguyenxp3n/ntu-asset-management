@@ -16,6 +16,7 @@ public static class NtuSeedAssetData
         var locs = await db.LocationsSet.ToDictionaryAsync(l => l.Code, ct);
         var admin = await db.UsersSet.FirstAsync(u => u.EmployeeCode == "ADMIN01", ct);
         var staff = await db.UsersSet.FirstAsync(u => u.EmployeeCode == "GV001", ct);
+        var ktvCntt = await db.UsersSet.FirstOrDefaultAsync(u => u.EmployeeCode == "KTV_CNTT", ct);
 
         // 1. 7 Danh mục chuẩn QĐ 686 (Hữu hình, Công trình, Vô hình, Vật tiêu hao, Tài nguyên)
         var catIt = new AssetCategory
@@ -212,7 +213,7 @@ public static class NtuSeedAssetData
                 ModelId = modPc.Id, AssetClass = AssetClass.TANGIBLE, Status = AssetStatus.IN_USE,
                 FundingSource = FundingSource.SCIENCE_TECH_PROJECT, UsagePurpose = UsagePurpose.DIRECT_MISSION,
                 ManagingUnitId = units["K_CNTT"].Id, HomeLocationId = locs["G8_301"].Id, CurrentLocationId = locs["G8_301"].Id,
-                AssignedUserId = staff.Id, QuotaStandardId = qIt.Id,
+                AssignedUserId = staff.Id, OperatorUserId = ktvCntt?.Id, QuotaStandardId = qIt.Id,
                 OriginalCost = 38_000_000m, DepreciationRate = 20m, AccumulatedDepreciation = 15_200_000m, RemainingValue = 22_800_000m,
                 PutInUseDate = today.AddYears(-2), NextMaintenanceDueDate = today.AddDays(10),
                 CustomSpecsJson = JsonDocument.Parse("""{"cpu":"Core i9","ram":"64GB","gpu":"RTX 4080","ip":"10.20.30.101"}""")

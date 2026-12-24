@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using NtuAsset.Api.Security;
 using NtuAsset.Application.DTOs;
 using NtuAsset.Application.Services;
+using NtuAsset.Domain.Enums;
 
 namespace NtuAsset.Api.Controllers;
 
@@ -11,13 +12,27 @@ namespace NtuAsset.Api.Controllers;
 [Authorize(Policy = PolicyNames.ActiveUser)]
 public class InventoryController(InventoryService inventory) : ControllerBase
 {
+    private bool IsGlobalInventoryActor()
+    {
+        var roles = User.GetRoles();
+        return roles.Contains(SystemRole.INFRA_IT_ADMIN)
+            || roles.Contains(SystemRole.RECTOR)
+            || roles.Contains(SystemRole.FINANCE_STAFF);
+    }
+
+    private bool CanReadAllInventory()
+        => IsGlobalInventoryActor() || User.GetRoles().Contains(SystemRole.AUDITOR);
+
+    private Guid? GetReadRestrictUnitId() => CanReadAllInventory() ? null : User.GetUnitId();
+    private Guid? GetWriteRestrictUnitId() => IsGlobalInventoryActor() ? null : User.GetUnitId();
+
     [HttpGet("consumables")]
     public async Task<ActionResult<List<ConsumableBatchDto>>> ListConsumables(CancellationToken ct)
-        => Ok(await inventory.ListConsumablesAsync(ct));
+        => Ok(await inventory.ListConsumablesAsync(GetReadRestrictUnitId(), ct));
 
     [HttpGet("consumables/{id:guid}")]
     public async Task<ActionResult<ConsumableBatchDetailDto>> GetConsumable(Guid id, CancellationToken ct)
-        => Ok(await inventory.GetConsumableDetailAsync(id, ct));
+        => Ok(await inventory.GetConsumableDetailAsync(id, GetReadRestrictUnitId(), ct));
 
     [HttpPost("consumables")]
     [Authorize(Policy = PolicyNames.AdminOnly)]
@@ -38,9 +53,9 @@ public class InventoryController(InventoryService inventory) : ControllerBase
     }
 
     [HttpPost("consumables/{id:guid}/use")]
-    [Authorize(Policy = PolicyNames.UnitManagerOrAdmin)]
+    [Authorize(Policy = PolicyNames.UnitAssetOperator)]
     public async Task<ActionResult<ConsumableBatchDto>> UseConsumable(Guid id, [FromBody] UseConsumableRequest req, CancellationToken ct)
-        => Ok(await inventory.UseConsumableAsync(User.GetUserId(), id, req, ct));
+        => Ok(await inventory.UseConsumableAsync(User.GetUserId(), id, req, GetWriteRestrictUnitId(), ct));
 
     [HttpPost("consumables/{id:guid}/dispose-expired")]
     [Authorize(Policy = PolicyNames.FinanceOrAdmin)]
@@ -54,11 +69,11 @@ public class InventoryController(InventoryService inventory) : ControllerBase
 
     [HttpGet("licenses")]
     public async Task<ActionResult<List<SoftwareLicenseDto>>> ListLicenses(CancellationToken ct)
-        => Ok(await inventory.ListLicensesAsync(ct));
+        => Ok(await inventory.ListLicensesAsync(GetReadRestrictUnitId(), ct));
 
     [HttpGet("licenses/{id:guid}")]
     public async Task<ActionResult<SoftwareLicenseDetailDto>> GetLicense(Guid id, CancellationToken ct)
-        => Ok(await inventory.GetLicenseDetailAsync(id, ct));
+        => Ok(await inventory.GetLicenseDetailAsync(id, GetReadRestrictUnitId(), IsGlobalInventoryActor(), ct));
 
     [HttpPost("licenses")]
     [Authorize(Policy = PolicyNames.AdminOnly)]
@@ -79,15 +94,15 @@ public class InventoryController(InventoryService inventory) : ControllerBase
     }
 
     [HttpPost("licenses/{id:guid}/assign")]
-    [Authorize(Policy = PolicyNames.UnitManagerOrAdmin)]
+    [Authorize(Policy = PolicyNames.UnitAssetOperator)]
     public async Task<ActionResult<SoftwareLicenseDto>> AssignSeat(Guid id, [FromBody] AssignLicenseRequest req, CancellationToken ct)
-        => Ok(await inventory.AssignLicenseSeatAsync(User.GetUserId(), id, req, ct));
+        => Ok(await inventory.AssignLicenseSeatAsync(User.GetUserId(), id, req, GetWriteRestrictUnitId(), IsGlobalInventoryActor(), ct));
 
     [HttpDelete("licenses/{id:guid}/assignments/{assignmentId:guid}")]
-    [Authorize(Policy = PolicyNames.UnitManagerOrAdmin)]
+    [Authorize(Policy = PolicyNames.UnitAssetOperator)]
     public async Task<IActionResult> UnassignSeat(Guid id, Guid assignmentId, CancellationToken ct)
     {
-        await inventory.UnassignLicenseSeatAsync(User.GetUserId(), id, assignmentId, ct);
+        await inventory.UnassignLicenseSeatAsync(User.GetUserId(), id, assignmentId, GetWriteRestrictUnitId(), ct);
         return NoContent();
     }
 }

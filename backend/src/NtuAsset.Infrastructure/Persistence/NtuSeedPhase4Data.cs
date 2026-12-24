@@ -13,6 +13,7 @@ public static class NtuSeedPhase4Data
 
         var admin = await db.UsersSet.FirstAsync(u => u.EmployeeCode == "ADMIN01", ct);
         var staff = await db.UsersSet.FirstAsync(u => u.EmployeeCode == "GV001", ct);
+        var ktvHt = await db.UsersSet.FirstOrDefaultAsync(u => u.EmployeeCode == "KTV_HT01", ct);
         var leasedAsset = await db.AssetsSet.FirstOrDefaultAsync(a => a.AssetCode == "NTU-AUX-2024-001", ct);
         var labAsset = await db.AssetsSet.FirstOrDefaultAsync(a => a.AssetCode == "NTU-LAB-2023-005", ct);
         var pcAsset = await db.AssetsSet.FirstOrDefaultAsync(a => a.AssetCode == "NTU-IT-2024-010", ct);
@@ -93,6 +94,9 @@ public static class NtuSeedPhase4Data
                 IsRecoveryInitiative = true,
                 Status = WorkflowStatus.COMPLETED,
                 HandledByHtId = admin.Id,
+                AssignedTechnicianId = ktvHt?.Id,
+                TechnicianReportNote = "Đã kiểm tra đo áp nguồn, thay mới PSU 850W và vệ sinh tản nhiệt, máy vận hành ổn định.",
+                TechnicianSubmittedAt = DateTimeOffset.UtcNow.AddDays(-11),
                 CompletedAt = DateTimeOffset.UtcNow.AddDays(-10)
             });
         }

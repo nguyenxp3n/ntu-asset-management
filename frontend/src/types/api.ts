@@ -4,6 +4,7 @@ export type SystemRole =
   | 'FINANCE_STAFF'
   | 'LAB_COORD'
   | 'UNIT_MANAGER'
+  | 'ASSET_TECHNICIAN'
   | 'STAFF'
   | 'GATE_SECURITY'
   | 'AUDITOR';
@@ -14,6 +15,7 @@ export const ROLE_LABELS: Record<SystemRole, { label: string; short: string; col
   FINANCE_STAFF: { label: 'Phòng Tài chính (Kế toán TS)', short: 'Phòng Tài chính', color: 'bg-emerald-100 text-emerald-800 border-emerald-200' },
   LAB_COORD: { label: 'TT NC&PT Công nghệ cao', short: 'Điều phối Lab', color: 'bg-cyan-100 text-cyan-800 border-cyan-200' },
   UNIT_MANAGER: { label: 'Trưởng đơn vị (Khoa/Phòng)', short: 'Trưởng đơn vị', color: 'bg-amber-100 text-amber-800 border-amber-200' },
+  ASSET_TECHNICIAN: { label: 'Cán bộ / KTV quản lý & vận hành TS', short: 'KTV quản lý TS', color: 'bg-teal-100 text-teal-800 border-teal-200' },
   STAFF: { label: 'Viên chức / Giảng viên', short: 'Viên chức/GV', color: 'bg-slate-100 text-slate-700 border-slate-200' },
   GATE_SECURITY: { label: 'Văn phòng Trường (Kiểm soát cổng)', short: 'Kiểm soát cổng', color: 'bg-orange-100 text-orange-800 border-orange-200' },
   AUDITOR: { label: 'Tổ kiểm tra / Thanh tra nội bộ', short: 'Thanh tra', color: 'bg-rose-100 text-rose-800 border-rose-200' },
@@ -25,6 +27,7 @@ export const ALL_ROLES: SystemRole[] = [
   'FINANCE_STAFF',
   'LAB_COORD',
   'UNIT_MANAGER',
+  'ASSET_TECHNICIAN',
   'STAFF',
   'GATE_SECURITY',
   'AUDITOR',
@@ -127,6 +130,8 @@ export interface LocationItem {
   locationType: 'CAMPUS' | 'BUILDING' | 'FLOOR' | 'ROOM' | 'LAB' | 'WAREHOUSE';
   isSharedFacility: boolean;
   isActive: boolean;
+  custodianUserId?: string | null;
+  custodianUserName?: string | null;
 }
 
 export interface OrgUnitDetailResponse {
@@ -290,6 +295,8 @@ export interface AssetItem {
   batchTotalQuantity?: number;
   receiptVoucherNo?: string | null;
   purchaseYear?: number | null;
+  operatorUserId?: string | null;
+  operatorUserName?: string | null;
 }
 
 export interface AssetBatchSummaryItem {

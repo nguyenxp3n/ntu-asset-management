@@ -397,7 +397,7 @@ public class AssetCatalogService(
     }
 
     public async Task<IQueryable<Asset>> BuildFilteredAssetQueryAsync(
-        AssetQueryFilter filter, Guid? restrictToUnitId, bool canSeeStateSecret = true, CancellationToken ct = default)
+        AssetQueryFilter filter, Guid? restrictToUnitId, bool canSeeStateSecret = true, Guid? actorUserId = null, CancellationToken ct = default)
     {
         var query = QueryAssetsWithIncludes();
 
@@ -408,6 +408,14 @@ public class AssetCatalogService(
         {
             var allowedUnits = await GetUnitSubtreeIdsAsync(restrictToUnitId.Value, ct);
             query = query.Where(a => allowedUnits.Contains(a.ManagingUnitId));
+        }
+
+        if (filter.OnlyMyCustody && actorUserId.HasValue)
+        {
+            var uid = actorUserId.Value;
+            query = query.Where(a =>
+                a.OperatorUserId == uid ||
+                (a.CurrentLocation != null && a.CurrentLocation.CustodianUserId == uid));
         }
 
         if (filter.UnitId.HasValue)
@@ -461,11 +469,11 @@ public class AssetCatalogService(
     }
 
     public async Task<PagedAssetsResponse<AssetDto>> ListAssetsPagedAsync(
-        AssetQueryFilter filter, Guid? restrictToUnitId = null, bool canSeeStateSecret = true, CancellationToken ct = default)
+        AssetQueryFilter filter, Guid? restrictToUnitId = null, bool canSeeStateSecret = true, Guid? actorUserId = null, CancellationToken ct = default)
     {
         var page = Math.Max(1, filter.Page);
         var pageSize = Math.Clamp(filter.PageSize, 5, 200);
-        var query = await BuildFilteredAssetQueryAsync(filter, restrictToUnitId, canSeeStateSecret, ct);
+        var query = await BuildFilteredAssetQueryAsync(filter, restrictToUnitId, canSeeStateSecret, actorUserId, ct);
 
         int totalCount;
         List<Asset> rows;
@@ -490,9 +498,9 @@ public class AssetCatalogService(
     }
 
     public async Task<List<AssetDto>> ExportAssetsAsync(
-        AssetQueryFilter filter, Guid? restrictToUnitId = null, bool canSeeStateSecret = true, CancellationToken ct = default)
+        AssetQueryFilter filter, Guid? restrictToUnitId = null, bool canSeeStateSecret = true, Guid? actorUserId = null, CancellationToken ct = default)
     {
-        var query = await BuildFilteredAssetQueryAsync(filter, restrictToUnitId, canSeeStateSecret, ct);
+        var query = await BuildFilteredAssetQueryAsync(filter, restrictToUnitId, canSeeStateSecret, actorUserId, ct);
         List<Asset> rows;
         if (HasNonAsciiTextFilter(filter))
         {
@@ -534,11 +542,11 @@ public class AssetCatalogService(
     }
 
     public async Task<PagedAssetsResponse<AssetBatchSummaryDto>> ListAssetBatchesPagedAsync(
-        AssetQueryFilter filter, Guid? restrictToUnitId = null, bool canSeeStateSecret = true, CancellationToken ct = default)
+        AssetQueryFilter filter, Guid? restrictToUnitId = null, bool canSeeStateSecret = true, Guid? actorUserId = null, CancellationToken ct = default)
     {
         var page = Math.Max(1, filter.Page);
         var pageSize = Math.Clamp(filter.PageSize, 5, 200);
-        var list = await BuildSortedBatchSummariesAsync(filter, restrictToUnitId, canSeeStateSecret, ct);
+        var list = await BuildSortedBatchSummariesAsync(filter, restrictToUnitId, canSeeStateSecret, actorUserId, ct);
         var paged = list.Skip((page - 1) * pageSize).Take(pageSize).ToList();
         var (vouchers, years) = await GetFilterFacetsAsync(restrictToUnitId, canSeeStateSecret, ct);
         var totalPages = Math.Max(1, (int)Math.Ceiling(list.Count / (double)pageSize));
@@ -547,13 +555,13 @@ public class AssetCatalogService(
     }
 
     public Task<List<AssetBatchSummaryDto>> ExportAssetBatchesAsync(
-        AssetQueryFilter filter, Guid? restrictToUnitId = null, bool canSeeStateSecret = true, CancellationToken ct = default)
-        => BuildSortedBatchSummariesAsync(filter, restrictToUnitId, canSeeStateSecret, ct);
+        AssetQueryFilter filter, Guid? restrictToUnitId = null, bool canSeeStateSecret = true, Guid? actorUserId = null, CancellationToken ct = default)
+        => BuildSortedBatchSummariesAsync(filter, restrictToUnitId, canSeeStateSecret, actorUserId, ct);
 
     private async Task<List<AssetBatchSummaryDto>> BuildSortedBatchSummariesAsync(
-        AssetQueryFilter filter, Guid? restrictToUnitId, bool canSeeStateSecret, CancellationToken ct)
+        AssetQueryFilter filter, Guid? restrictToUnitId, bool canSeeStateSecret, Guid? actorUserId, CancellationToken ct)
     {
-        var query = await BuildFilteredAssetQueryAsync(filter, restrictToUnitId, canSeeStateSecret, ct);
+        var query = await BuildFilteredAssetQueryAsync(filter, restrictToUnitId, canSeeStateSecret, actorUserId, ct);
         var allFiltered = await query.ToListAsync(ct);
         if (HasNonAsciiTextFilter(filter))
             allFiltered = ApplyNonAsciiTextFilters(allFiltered, filter).ToList();
@@ -943,7 +951,16 @@ public class AssetCatalogService(
                 asset.EnsureComponentModificationAllowed(); // BR-07
         }
 
-        var before = new { asset.Name, asset.UsagePurpose, asset.IsStateSecret, asset.InsurancePolicyNo };
+        User? operatorUser = null;
+        if (req.OperatorUserId.HasValue)
+        {
+            operatorUser = await db.Users.FirstOrDefaultAsync(u => u.Id == req.OperatorUserId.Value, ct)
+                ?? throw new DomainException("USER_NOT_FOUND", "Không tìm thấy cán bộ/KTV vận hành thiết bị.", 404);
+            if (!operatorUser.IsActive)
+                throw new DomainException("USER_INACTIVE", "Cán bộ/KTV vận hành thiết bị đang bị khóa tài khoản.", 422);
+        }
+
+        var before = new { asset.Name, asset.UsagePurpose, asset.IsStateSecret, asset.InsurancePolicyNo, asset.OperatorUserId };
 
         await db.ExecuteInTransactionAsync(async token =>
         {
@@ -952,13 +969,15 @@ public class AssetCatalogService(
             asset.InsurancePolicyNo = req.InsurancePolicyNo?.Trim();
             asset.InsuranceExpiry = req.InsuranceExpiry;
             asset.IsStateSecret = req.IsStateSecret;
+            asset.OperatorUserId = operatorUser?.Id;
+            asset.OperatorUser = operatorUser;
             if (!string.IsNullOrWhiteSpace(req.CustomSpecsJson))
                 asset.CustomSpecsJson = ParseJsonOrDefault(req.CustomSpecsJson);
             asset.UpdatedAt = DateTimeOffset.UtcNow;
 
             audit.StageLog("Asset", asset.Id, "UPDATE_ASSET", actorId,
                 before: before,
-                after: new { asset.Name, asset.UsagePurpose, asset.IsStateSecret, asset.InsurancePolicyNo });
+                after: new { asset.Name, asset.UsagePurpose, asset.IsStateSecret, asset.InsurancePolicyNo, asset.OperatorUserId });
             await db.SaveChangesAsync(token);
         }, ct);
 
@@ -1082,7 +1101,7 @@ public class AssetCatalogService(
             ?? throw new DomainException("ASSET_NOT_FOUND", "Không tìm thấy tài sản.", 404);
 
         if (asset.IsStateSecret && !canSeeStateSecret)
-            throw new DomainException("ASSET_STATE_SECRET_FORBIDDEN", "Bạn không có quyền truy cập tài sản thuộc danh mục bí mật nhà nước.", 403);
+            throw new DomainException("ASSET_NOT_FOUND", "Không tìm thấy tài sản.", 404);
 
         if (restrictToUnitId.HasValue)
         {
@@ -1271,8 +1290,9 @@ public class AssetCatalogService(
             .Include(a => a.Model).ThenInclude(m => m.Category)
             .Include(a => a.ManagingUnit)
             .Include(a => a.HomeLocation)
-            .Include(a => a.CurrentLocation)
-            .Include(a => a.AssignedUser);
+            .Include(a => a.CurrentLocation).ThenInclude(l => l!.CustodianUser)
+            .Include(a => a.AssignedUser)
+            .Include(a => a.OperatorUser);
 
     public async Task<HashSet<Guid>> GetUnitSubtreeIdsAsync(Guid rootUnitId, CancellationToken ct)
     {
@@ -1306,7 +1326,8 @@ public class AssetCatalogService(
             a.InsurancePolicyNo, a.InsuranceExpiry,
             a.IsStateSecret, a.IsUnderLeaseOrJv, a.IsPhysicalInventoryOnly, a.IsPendingAccountingValuation,
             a.ReplacesAssetId, a.CustomSpecsJson.RootElement.GetRawText(), a.CreatedAt,
-            a.BatchCode ?? a.AssetCode, a.InstanceNo, a.BatchTotalQuantity, a.ReceiptVoucherNo, a.PurchaseYear);
+            a.BatchCode ?? a.AssetCode, a.InstanceNo, a.BatchTotalQuantity, a.ReceiptVoucherNo, a.PurchaseYear,
+            a.OperatorUserId, a.OperatorUser?.FullName);
 
     private static JsonDocument ParseJsonOrDefault(string? raw)
     {

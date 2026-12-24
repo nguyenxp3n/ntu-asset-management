@@ -156,6 +156,9 @@ namespace NtuAsset.Infrastructure.Persistence.Migrations
                     b.Property<DateOnly?>("NextMaintenanceDueDate")
                         .HasColumnType("date");
 
+                    b.Property<Guid?>("OperatorUserId")
+                        .HasColumnType("uuid");
+
                     b.Property<decimal>("OriginalCost")
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)");
@@ -216,6 +219,8 @@ namespace NtuAsset.Infrastructure.Persistence.Migrations
                     b.HasIndex("HomeLocationId");
 
                     b.HasIndex("ModelId");
+
+                    b.HasIndex("OperatorUserId");
 
                     b.HasIndex("PurchaseYear");
 
@@ -1125,6 +1130,9 @@ namespace NtuAsset.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("CustodianUserId")
+                        .HasColumnType("uuid");
+
                     b.Property<bool>("IsActive")
                         .HasColumnType("boolean");
 
@@ -1155,6 +1163,8 @@ namespace NtuAsset.Infrastructure.Persistence.Migrations
                     b.HasIndex("Code")
                         .IsUnique();
 
+                    b.HasIndex("CustodianUserId");
+
                     b.HasIndex("ParentLocationId");
 
                     b.HasIndex("UnitId");
@@ -1173,6 +1183,9 @@ namespace NtuAsset.Infrastructure.Persistence.Migrations
                         .HasColumnType("numeric(18,2)");
 
                     b.Property<Guid>("AssetId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("AssignedTechnicianId")
                         .HasColumnType("uuid");
 
                     b.Property<DateTimeOffset?>("CompletedAt")
@@ -1215,12 +1228,24 @@ namespace NtuAsset.Infrastructure.Persistence.Migrations
                         .HasMaxLength(40)
                         .HasColumnType("character varying(40)");
 
+                    b.Property<string>("TechnicianReportNote")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTimeOffset?>("TechnicianSubmittedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("TechnicianSuggestsUnrepairable")
+                        .HasColumnType("boolean");
+
                     b.Property<DateTimeOffset?>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");
 
                     b.HasIndex("AssetId");
+
+                    b.HasIndex("AssignedTechnicianId");
 
                     b.HasIndex("FormCode")
                         .IsUnique();
@@ -1907,6 +1932,11 @@ namespace NtuAsset.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("NtuAsset.Domain.Entities.User", "OperatorUser")
+                        .WithMany()
+                        .HasForeignKey("OperatorUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("NtuAsset.Domain.Entities.QuotaStandard", "QuotaStandard")
                         .WithMany()
                         .HasForeignKey("QuotaStandardId")
@@ -1926,6 +1956,8 @@ namespace NtuAsset.Infrastructure.Persistence.Migrations
                     b.Navigation("ManagingUnit");
 
                     b.Navigation("Model");
+
+                    b.Navigation("OperatorUser");
 
                     b.Navigation("QuotaStandard");
 
@@ -2221,6 +2253,11 @@ namespace NtuAsset.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("NtuAsset.Domain.Entities.Location", b =>
                 {
+                    b.HasOne("NtuAsset.Domain.Entities.User", "CustodianUser")
+                        .WithMany()
+                        .HasForeignKey("CustodianUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("NtuAsset.Domain.Entities.Location", "ParentLocation")
                         .WithMany("ChildLocations")
                         .HasForeignKey("ParentLocationId")
@@ -2231,6 +2268,8 @@ namespace NtuAsset.Infrastructure.Persistence.Migrations
                         .HasForeignKey("UnitId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.Navigation("CustodianUser");
 
                     b.Navigation("ParentLocation");
 
@@ -2245,6 +2284,11 @@ namespace NtuAsset.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("NtuAsset.Domain.Entities.User", "AssignedTechnician")
+                        .WithMany()
+                        .HasForeignKey("AssignedTechnicianId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("NtuAsset.Domain.Entities.User", "ReportedBy")
                         .WithMany()
                         .HasForeignKey("ReportedById")
@@ -2252,6 +2296,8 @@ namespace NtuAsset.Infrastructure.Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("Asset");
+
+                    b.Navigation("AssignedTechnician");
 
                     b.Navigation("ReportedBy");
                 });

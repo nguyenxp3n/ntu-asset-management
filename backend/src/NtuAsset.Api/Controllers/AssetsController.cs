@@ -42,14 +42,14 @@ public class AssetsController(
     public async Task<ActionResult<PagedAssetsResponse<AssetDto>>> ListPaged([FromQuery] AssetQueryFilter filter, CancellationToken ct)
     {
         var (restrictUnit, _, canSeeStateSecret) = GetAssetReadScope();
-        return Ok(await catalog.ListAssetsPagedAsync(filter, restrictUnit, canSeeStateSecret, ct));
+        return Ok(await catalog.ListAssetsPagedAsync(filter, restrictUnit, canSeeStateSecret, User.GetUserId(), ct));
     }
 
     [HttpGet("batches")]
     public async Task<ActionResult<PagedAssetsResponse<AssetBatchSummaryDto>>> ListBatches([FromQuery] AssetQueryFilter filter, CancellationToken ct)
     {
         var (restrictUnit, _, canSeeStateSecret) = GetAssetReadScope();
-        return Ok(await catalog.ListAssetBatchesPagedAsync(filter, restrictUnit, canSeeStateSecret, ct));
+        return Ok(await catalog.ListAssetBatchesPagedAsync(filter, restrictUnit, canSeeStateSecret, User.GetUserId(), ct));
     }
 
     [HttpPost("batch")]
@@ -64,7 +64,7 @@ public class AssetsController(
     public async Task<IActionResult> ExportSummaryExcel([FromQuery] AssetQueryFilter filter, CancellationToken ct)
     {
         var (restrictUnit, canSeeAll, canSeeStateSecret) = GetAssetReadScope();
-        var items = await catalog.ExportAssetBatchesAsync(filter, restrictUnit, canSeeStateSecret, ct);
+        var items = await catalog.ExportAssetBatchesAsync(filter, restrictUnit, canSeeStateSecret, User.GetUserId(), ct);
         var scopeTitle = filter.UnitId.HasValue ? "Theo đơn vị lọc" : canSeeAll ? "Toàn Trường Đại học Nha Trang" : "Đơn vị trực thuộc";
         var bytes = exports.ExportAssetSummaryExcel(scopeTitle, items);
         return File(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "ThongKe_TaiSan_DonVi_NTU.xlsx");
@@ -74,7 +74,7 @@ public class AssetsController(
     public async Task<IActionResult> ExportListExcel([FromQuery] AssetQueryFilter filter, CancellationToken ct)
     {
         var (restrictUnit, canSeeAll, canSeeStateSecret) = GetAssetReadScope();
-        var items = await catalog.ExportAssetsAsync(filter, restrictUnit, canSeeStateSecret, ct);
+        var items = await catalog.ExportAssetsAsync(filter, restrictUnit, canSeeStateSecret, User.GetUserId(), ct);
         var scopeTitle = filter.UnitId.HasValue ? "Theo điều kiện lọc" : canSeeAll ? "Toàn Trường Đại học Nha Trang" : "Đơn vị trực thuộc";
         var bytes = exports.ExportAssetListExcel(scopeTitle, items);
         return File(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "DanhSach_TaiSan_TheoMa_NTU.xlsx");
@@ -145,11 +145,12 @@ public class AssetsController(
         => Created("", await catalog.RevalueAssetAsync(User.GetUserId(), id, req, ct));
 
     [HttpPost("{id:guid}/documents")]
-    [Authorize(Policy = PolicyNames.UnitManagerOrAdmin)]
+    [Authorize(Policy = PolicyNames.UnitAssetOperator)]
     public async Task<ActionResult<AssetDocumentDto>> AddDocument(Guid id, [FromBody] AddAssetDocumentRequest req, CancellationToken ct)
     {
-        var (restrictUnit, _, canSeeStateSecret) = GetAssetReadScope();
-        return Created("", await catalog.AddDocumentAsync(User.GetUserId(), id, req, restrictUnit, canSeeStateSecret, ct));
+        var (_, _, canSeeStateSecret) = GetAssetReadScope();
+        Guid? writeRestrictUnit = canSeeStateSecret ? null : User.GetUnitId();
+        return Created("", await catalog.AddDocumentAsync(User.GetUserId(), id, req, writeRestrictUnit, canSeeStateSecret, ct));
     }
 
     [HttpGet("import-template")]

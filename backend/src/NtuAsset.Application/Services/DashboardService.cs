@@ -22,6 +22,8 @@ public class DashboardService(IAppDbContext db, IAuditLogService audit)
         var assetsQuery = db.Assets
             .Include(a => a.ManagingUnit)
             .Include(a => a.Model).ThenInclude(m => m.Category)
+            .Include(a => a.OperatorUser)
+            .Include(a => a.CurrentLocation).ThenInclude(l => l!.CustodianUser)
             .AsQueryable();
         if (!canSeeStateSecret)
             assetsQuery = assetsQuery.Where(a => !a.IsStateSecret);
@@ -156,6 +158,8 @@ public class DashboardService(IAppDbContext db, IAuditLogService audit)
         var assetsQuery = db.Assets
             .Include(a => a.ManagingUnit)
             .Include(a => a.Model).ThenInclude(m => m.Category)
+            .Include(a => a.OperatorUser)
+            .Include(a => a.CurrentLocation).ThenInclude(l => l!.CustodianUser)
             .AsQueryable();
         if (!canSeeStateSecret)
             assetsQuery = assetsQuery.Where(a => !a.IsStateSecret);
@@ -243,13 +247,15 @@ public class DashboardService(IAppDbContext db, IAuditLogService audit)
         {
             var due = a.NextMaintenanceDueDate!.Value;
             var overdue = due < today;
+            var custodianName = a.OperatorUser?.FullName ?? a.CurrentLocation?.CustodianUser?.FullName;
+            var custodianNote = string.IsNullOrWhiteSpace(custodianName) ? "" : $" Phụ trách kỹ thuật: {custodianName}.";
             alerts.Add(new SmartAlertItemDto(
                 "ALERT-03",
                 overdue ? "HIGH" : "MEDIUM",
                 overdue ? "Quá hạn bảo dưỡng định kỳ / kiểm định PCCC" : "Sắp đến hạn bảo dưỡng định kỳ (<= 15 ngày)",
-                overdue
+                (overdue
                     ? $"Đã quá hạn lịch bảo dưỡng từ ngày {due:dd/MM/yyyy}."
-                    : $"Đến hạn bảo dưỡng vào ngày {due:dd/MM/yyyy} (còn {due.DayNumber - today.DayNumber} ngày).",
+                    : $"Đến hạn bảo dưỡng vào ngày {due:dd/MM/yyyy} (còn {due.DayNumber - today.DayNumber} ngày).") + custodianNote,
                 "Lập phiếu bảo dưỡng định kỳ (01/BTBDSC) hoặc kiểm định an toàn PCCC.",
                 "/maintenance",
                 a.AssetCode,

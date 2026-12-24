@@ -12,6 +12,15 @@ public sealed record UpdateMaintenanceRequest(
     MaintenanceType MaintenanceType,
     string IssueDescription);
 
+public sealed record AcceptMaintenanceRequest(Guid? AssignedTechnicianId = null);
+
+public sealed record AssignMaintenanceTechnicianRequest(Guid AssignedTechnicianId);
+
+public sealed record SubmitTechnicianMaintenanceRequest(
+    string TechnicianReportNote,
+    bool IsRecoveryInitiative,
+    bool SuggestsUnrepairable);
+
 public sealed record CompleteMaintenanceRequest(
     decimal ActualCost,
     string ResolutionNote,
@@ -35,7 +44,12 @@ public sealed record MaintenanceTicketDto(
     string ReportedByName,
     bool IneffectiveRepairAlert,
     DateTimeOffset CreatedAt,
-    DateTimeOffset? CompletedAt);
+    DateTimeOffset? CompletedAt,
+    Guid? AssignedTechnicianId = null,
+    string? AssignedTechnicianName = null,
+    string? TechnicianReportNote = null,
+    bool TechnicianSuggestsUnrepairable = false,
+    DateTimeOffset? TechnicianSubmittedAt = null);
 
 // === Incident QR Cross-Unit (WF-07 - BR-19, BR-20) ===
 public sealed record CreateIncidentRequest(
